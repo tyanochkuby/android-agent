@@ -32,6 +32,11 @@ class WindowObserver : AccessibilityService() {
     return useNode(root) { root.packageName?.toString() }
   }
 
+  internal fun activeWindowId(packageName: String): Int? {
+    val root = rootInActiveWindow ?: return null
+    return useNode(root) { root.windowId.takeIf { root.packageName?.toString() == packageName } }
+  }
+
   internal companion object {
     var connected: WindowObserver? = null
       private set

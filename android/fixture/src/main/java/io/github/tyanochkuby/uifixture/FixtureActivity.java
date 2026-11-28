@@ -2,10 +2,13 @@ package io.github.tyanochkuby.uifixture;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
+import android.widget.CheckBox;
+
+import java.util.ArrayList;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.text.Editable;
-import android.text.TextWatcher;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -29,6 +32,7 @@ public class FixtureActivity extends Activity {
 
         EditText query = new EditText(this);
         query.setSingleLine();
+        query.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         query.setHint("Search stations");
         screen.addView(query);
 
@@ -38,12 +42,16 @@ public class FixtureActivity extends Activity {
         result.setEnabled(false);
         screen.addView(result);
 
-        query.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                result.setEnabled("Central".contentEquals(text));
-            }
-            @Override public void afterTextChanged(Editable text) {}
+        Button search = new Button(this);
+        search.setText("Search stations");
+        search.setAllCaps(false);
+        search.setOnClickListener(view -> result.setEnabled("Central".contentEquals(query.getText())));
+        screen.addView(search);
+
+        query.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            result.setEnabled("Central".contentEquals(view.getText()));
+            return true;
         });
 
         result.setOnClickListener(view -> {
@@ -60,6 +68,59 @@ public class FixtureActivity extends Activity {
             leave.setOnClickListener(button -> startActivity(new Intent(Settings.ACTION_SETTINGS)));
             screen.addView(leave);
         });
+        Button photos = new Button(this);
+        photos.setText("Sample photos");
+        photos.setAllCaps(false);
+        photos.setOnClickListener(view -> showPhotos(screen));
+        screen.addView(photos);
         setContentView(screen);
+    }
+
+    private void showPhotos(LinearLayout screen) {
+        screen.removeAllViews();
+        String[] labels = {"Lake", "Park", "Park copy"};
+        String[] ids = {"lake", "park", "park-copy"};
+        CheckBox[] tiles = new CheckBox[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            CheckBox tile = new CheckBox(this);
+            tile.setText(labels[i]);
+            tile.setBackgroundColor(PhotoProvider.COLORS[i]);
+            tile.setOnLongClickListener(view -> {
+                tile.setChecked(true);
+                return true;
+            });
+            tiles[i] = tile;
+            screen.addView(tile);
+        }
+        Button preview = new Button(this);
+        preview.setText("Preview share");
+        preview.setAllCaps(false);
+        preview.setOnClickListener(view -> {
+            ArrayList<Uri> images = new ArrayList<>();
+            ArrayList<String> names = new ArrayList<>();
+            for (int i = 0; i < tiles.length; i++) {
+                if (tiles[i].isChecked()) {
+                    images.add(Uri.parse("content://" + PhotoProvider.AUTHORITY + "/" + ids[i]));
+                    names.add(labels[i]);
+                }
+            }
+            screen.removeAllViews();
+            TextView summary = new TextView(this);
+            summary.setText("Share preview: " + String.join(", ", names));
+            screen.addView(summary);
+            if (!names.equals(java.util.Arrays.asList("Lake", "Park"))) return;
+            Button chooser = new Button(this);
+            chooser.setText("Open Sharesheet");
+            chooser.setAllCaps(false);
+            chooser.setOnClickListener(button -> {
+                Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE)
+                    .setType("image/png")
+                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, images)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, null));
+            });
+            screen.addView(chooser);
+        });
+        screen.addView(preview);
     }
 }

@@ -19,8 +19,8 @@ export const agentTools = (
     );
     return tasks.waitForTimer(id);
   },
-  openApp: (app, attachOnly = false) =>
-    NativeTasks.startUi(app, grant, attachOnly),
+  openApp: (app, attachOnly = false, url) =>
+    NativeTasks.startUi(app, grant, attachOnly, url ?? null),
   screenStillAllowed: async () =>
     (await NativeTasks.screenAccessActive(grant)) === 'true',
   async observeUi() {
@@ -42,8 +42,8 @@ export const agentTools = (
   async listScreenshots() {
     return JSON.parse(await NativeTasks.listScreenshots(grant)) as Screenshot[];
   },
-  actUi: (snapshot, index, witness, text) =>
-    NativeTasks.actUi(snapshot, index, witness, text),
+  actUi: (snapshot, index, witness, text, action) =>
+    NativeTasks.actUi(snapshot, index, witness, text, action ?? null),
   closeUi: () => NativeTasks.stopUi(),
   report: ({ attempted, failed }) =>
     console.info(`Agent turn ran ${attempted} tool calls, ${failed} failed.`),

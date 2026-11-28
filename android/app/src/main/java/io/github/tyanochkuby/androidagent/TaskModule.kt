@@ -300,13 +300,19 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   private var uiSession: UiSession? = null
 
-  override fun startUi(app: String, grant: String?, attachOnly: Boolean, promise: Promise) = respond(promise) {
+  override fun startUi(app: String, grant: String?, attachOnly: Boolean, url: String?, promise: Promise) = respond(promise) {
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
     check(uiSession == null) { "Close the current UI session first." }
     val observer = checkNotNull(WindowObserver.connected) { "Enable Android Agent in Accessibility settings." }
+    val link = url?.let {
+      val uri = Uri.parse(it)
+      require(!attachOnly && it.length <= 2048 && uri.scheme == "https" &&
+        !uri.host.isNullOrBlank() && uri.userInfo == null) { "Provide a valid HTTPS link." }
+      Intent(Intent.ACTION_VIEW, uri).setPackage(app)
+    }
     val access = grant?.let { checkNotNull(ScreenGrants.active(it)) { "Screen access for this request ended." } }
     if (access?.source != null) {
-      return@respond if (Build.VERSION.SDK_INT >= 36) startGrantedUi(app, access.id, attachOnly, observer)
+      return@respond if (Build.VERSION.SDK_INT >= 36) startGrantedUi(app, access.id, attachOnly, observer, link)
       else error("Screen sharing for voice requests needs Android 16.")
     }
     val foreground = checkNotNull(MainActivity.foregroundSession) { "Open Android Agent first." }
@@ -320,7 +326,9 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       }
       check(screenAccessActive(grant)) { "Screen access for this request ended." }
       val activity = foreground.activity
-      if (Build.VERSION.SDK_INT >= 33) {
+      if (link != null) {
+        activity.startActivity(link)
+      } else if (Build.VERSION.SDK_INT >= 33) {
         activity.startIntentSender(activity.packageManager.getLaunchIntentSenderForPackage(app), null, 0, 0, 0)
       } else {
         val launch = checkNotNull(activity.packageManager.getLaunchIntentForPackage(app)) { "Install the target app first." }
@@ -340,7 +348,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
    * Android lets start activities from the background.
    */
   @RequiresApi(36)
-  private suspend fun startGrantedUi(app: String, id: String, attachOnly: Boolean, observer: WindowObserver): String? {
+  private suspend fun startGrantedUi(app: String, id: String, attachOnly: Boolean, observer: WindowObserver, link: Intent?): String? {
     require(app.matches(PACKAGE_NAME) && app != context.packageName) { "Choose a valid external app." }
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
     check(executor.read(null)?.finished != false) { "Finish the current task first." }
@@ -350,7 +358,9 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     val session = UiSession(observer, app, grant.expiresAt) { screenAccessActive(id) }
     uiSession = session
     try {
-      if (!attachOnly && observer.activePackage() != app) {
+      if (link != null) {
+        observer.startActivity(link.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      } else if (!attachOnly && observer.activePackage() != app) {
         val options = ActivityOptions.makeBasic()
           .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS)
         observer.startIntentSender(
@@ -374,11 +384,15 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     session.observe()?.let { taskJson.encodeToString(it) }
   }
 
-  override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, promise: Promise) = respond(promise) {
+  override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, action: String?, promise: Promise) = respond(promise) {
+    if (action?.startsWith("handoff:") == true) {
+      val destination = action.substringAfter(':')
+      require(text == null && (destination == "android" || destination.matches(PACKAGE_NAME)))
+    }
     require(element in 0.0..399.0 && element % 1 == 0.0)
     require(witness in 0.0..399.0 && witness % 1 == 0.0)
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
-    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text)
+    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text, action)
   }
 
   override fun stopUi(promise: Promise) = respond(promise) {

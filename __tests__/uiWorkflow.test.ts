@@ -54,10 +54,10 @@ test('opens directions using snapshots and verifies the destination', async () =
 
   await expect(openStationDirections()).resolves.toBe('Warsaw Central');
   expect(act.mock.calls).toEqual([
-    ['1', 0, 0, null],
-    ['2', 0, 0, 'Warsaw Central Station'],
-    ['3', 0, 1, null],
-    ['4', 0, 0, null],
+    ['1', 0, 0, null, null],
+    ['2', 0, 0, 'Warsaw Central Station', null],
+    ['3', 0, 1, null, null],
+    ['4', 0, 0, null, null],
   ]);
   expect(stop).toHaveBeenCalledTimes(1);
 });
@@ -85,8 +85,8 @@ test('re-observes a stale target and stops on an action error', async () => {
 
   await expect(openStationDirections()).rejects.toThrow('Session ended');
   expect(act.mock.calls).toEqual([
-    ['1', 0, 0, null],
-    ['2', 0, 0, null],
+    ['1', 0, 0, null, null],
+    ['2', 0, 0, null, null],
   ]);
   expect(stop).toHaveBeenCalledTimes(1);
 });

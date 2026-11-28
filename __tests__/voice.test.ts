@@ -203,6 +203,7 @@ test('reads the app the user asked from under the screen grant', async () => {
     'com.example.video',
     'grant-1',
     true,
+    null,
   );
   expect(JSON.stringify(model.mock.calls[1][1])).toContain('FAV TRACKS');
   expect(NativeTasks.submit).not.toHaveBeenCalled();

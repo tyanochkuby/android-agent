@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -62,7 +63,8 @@ def main():
         adb("shell", "am", "force-stop", APP)
         settings(keys[0], "null")
         adb("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-        button = find("Run fixture workflow")
+        scenario = sys.argv[1] if len(sys.argv) > 1 else "Run fixture workflow"
+        button = find(scenario)
         settings(keys[0], SERVICE)
         settings(keys[1], "1")
         wait_for_state(
@@ -76,14 +78,15 @@ def main():
         left, top, right, bottom = map(int, re.findall(r"\d+", button.attrib["bounds"]))
         pid = adb("shell", "pidof", APP).strip()
         adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
-        wait_for_state(
-            lambda: adb("shell", "dumpsys", "activity", "activities"),
-            lambda state: any(
-                "com.android.settings/" in line
-                for line in state.splitlines() if "topResumedActivity=" in line
-            ),
-            "the Settings activity launched from the fixture",
-        )
+        if scenario == "Run fixture workflow":
+            wait_for_state(
+                lambda: adb("shell", "dumpsys", "activity", "activities"),
+                lambda state: any(
+                    "com.android.settings/" in line
+                    for line in state.splitlines() if "topResumedActivity=" in line
+                ),
+                "the Settings activity launched from the fixture",
+            )
 
         def workflow_passed(logs):
             if "ANDROID_AGENT_INTEGRATION_FAILED" in logs:
@@ -95,9 +98,22 @@ def main():
             workflow_passed,
             "the workflow result while Settings is open",
         )
+        if scenario == "Run photo workflow":
+            def resumed(component):
+                return any(
+                    component in line for line in
+                    adb("shell", "dumpsys", "activity", "activities").splitlines()
+                    if "topResumedActivity=" in line
+                )
+
+            wait_for_state(lambda: resumed("ChooserActivity"), bool, "Android Sharesheet")
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            wait_for_state(lambda: resumed(FIXTURE + "/"), bool, "fixture after dismissal")
+            find("Share preview: Lake, Park")
+
         adb("shell", "am", "start", "-n", f"{APP}/.MainActivity")
         find("Integration passed")
-        print("Fixture workflow passed through the React Native bridge and Accessibility.")
+        print(f"{scenario} passed through the React Native bridge and Accessibility.")
     finally:
         for key, value in previous.items():
             settings(key, value)

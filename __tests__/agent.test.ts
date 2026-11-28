@@ -109,6 +109,67 @@ test('resolves each action against a fresh snapshot', async () => {
   expect(tools.closeUi).toHaveBeenCalledTimes(1);
 });
 
+test('focuses and submits the selected editor with the expected query', async () => {
+  const tools = device();
+  const field = {
+    path: [0],
+    label: '',
+    description: null,
+    resourceId: null,
+    hint: 'Search tracks',
+    editable: true,
+    clickable: true,
+    focusable: true,
+  };
+  tools.observeUi
+    .mockResolvedValueOnce({ id: 'before-focus', elements: [field] })
+    .mockResolvedValueOnce({
+      id: 'before-submit',
+      elements: [{ ...field, focused: true, canSubmit: true }],
+    });
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.app' },
+    { tool: 'focus', match: { label: 'Search tracks' } },
+    { tool: 'submit_text', match: { focused: true }, text: 'Central' },
+    { tool: 'finish', message: 'Submitted the query.' },
+  );
+
+  await runAgent('Submit the search', model, tools, true);
+  expect(tools.actUi.mock.calls).toEqual([
+    ['before-focus', 0, 0, null, 'focus'],
+    ['before-submit', 0, 0, 'Central', 'submit_text'],
+  ]);
+});
+
+test('reads the destination after a click handoff without relaunching it', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.source' },
+    {
+      tool: 'click',
+      match: { label: 'Search here' },
+      nextPackage: 'com.example.destination',
+    },
+    { tool: 'observe_ui' },
+    { tool: 'finish', message: 'Destination observed.' },
+  );
+
+  await expect(
+    runAgent('Open the destination', model, tools, true),
+  ).resolves.toBe('Destination observed.');
+  expect(tools.openApp).toHaveBeenCalledTimes(1);
+  expect(tools.actUi).toHaveBeenCalledWith(
+    'maps-current',
+    0,
+    0,
+    null,
+    'handoff:com.example.destination',
+  );
+  expect(model.mock.calls[3][1].at(-1)?.content).toContain(
+    'com.example.destination',
+  );
+});
+
 test('screen tools are always advertised and explain how to turn sharing on', async () => {
   const tools = device();
   const model = decisions(
@@ -139,10 +200,49 @@ test('rejects invalid decisions before calling native tools and bounds retries',
     .mockResolvedValue('[{"tool":"start_timer","seconds":0}]');
 
   await expect(runAgent('Set a timer', model, tools)).rejects.toThrow(
-    'tool limit',
+    'repeatedly returned invalid tool calls',
   );
-  expect(model).toHaveBeenCalledTimes(18);
+  expect(model).toHaveBeenCalledTimes(6);
   expect(tools.startTimer).not.toHaveBeenCalled();
+});
+
+test('completes a workflow after more than eighteen model rounds', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.playlist' },
+    ...Array.from({ length: 24 }, () => ({ tool: 'observe_ui' })),
+    { tool: 'finish', message: 'Done.' },
+  );
+  await expect(runAgent('Verify playlist', model, tools, true)).resolves.toBe(
+    'Done.',
+  );
+  expect(model).toHaveBeenCalledTimes(26);
+});
+
+test('opens a user-specified HTTPS link in the selected app', async () => {
+  const tools = device();
+  const packageName = 'com.example.video';
+  const url = 'https://example.com/watch?v=clip';
+  await runAgent(
+    'Open the video',
+    decisions(
+      { tool: 'open_app', packageName, url },
+      { tool: 'finish', message: 'Opened.' },
+    ),
+    tools,
+    true,
+  );
+  expect(tools.openApp).toHaveBeenCalledWith(packageName, false, url);
+});
+
+test('runs edited tool JSON through the normal dispatcher', async () => {
+  const tools = device();
+  const script = JSON.stringify([
+    { tool: 'open_app', packageName: 'com.example.playlist' },
+    { tool: 'click', match: { label: 'Search here' } },
+  ]);
+  await expect(runAgent('', script, tools, true)).resolves.toContain('issued');
+  expect(tools.actUi).toHaveBeenCalledTimes(1);
 });
 
 test('releases the foreground UI session after inference fails', async () => {
@@ -339,8 +439,14 @@ test('attaches the latest screenshot only and reads kept ones by ID', async () =
   const first = shot('s-20261127-100000-aaaaaa');
   const second = shot('s-20261127-100100-bbbbbb');
   tools.captureUi
-    .mockResolvedValueOnce({ screenshot: first, snapshot: screenOf('a', 'Song') })
-    .mockResolvedValueOnce({ screenshot: second, snapshot: screenOf('b', 'Next') });
+    .mockResolvedValueOnce({
+      screenshot: first,
+      snapshot: screenOf('a', 'Song'),
+    })
+    .mockResolvedValueOnce({
+      screenshot: second,
+      snapshot: screenOf('b', 'Next'),
+    });
   tools.listScreenshots.mockResolvedValue([second, first]);
   const model = Object.assign(
     decisions(

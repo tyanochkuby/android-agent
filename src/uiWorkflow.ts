@@ -12,11 +12,14 @@ export async function runUiWorkflow<T>(
     waitFor: (
       predicate: (snapshot: Snapshot) => Selection | undefined,
     ) => Promise<Selection>;
-    click: (selection: Selection) => Promise<string>;
+    focus: (selection: Selection) => Promise<string>;
+    submitText: (selection: Selection, text: string) => Promise<string>;
+    longClick: (selection: Selection) => Promise<string>;
+    click: (selection: Selection, nextPackage?: string) => Promise<string>;
     setText: (selection: Selection, text: string) => Promise<string>;
   }) => Promise<T>,
 ): Promise<T> {
-  await NativeTasks.startUi(app, null, false);
+  await NativeTasks.startUi(app, null, false, null);
   try {
     return await work({
       async waitFor(predicate) {
@@ -28,11 +31,38 @@ export async function runUiWorkflow<T>(
         }
         throw new Error('The expected screen did not appear.');
       },
-      click({ snapshot, index, witness }) {
-        return NativeTasks.actUi(snapshot.id, index, witness, null);
+      focus({ snapshot, index, witness }) {
+        return NativeTasks.actUi(snapshot.id, index, witness, null, 'focus');
+      },
+      submitText({ snapshot, index, witness }, text) {
+        return NativeTasks.actUi(
+          snapshot.id,
+          index,
+          witness,
+          text,
+          'submit_text',
+        );
+      },
+      longClick({ snapshot, index, witness }) {
+        return NativeTasks.actUi(
+          snapshot.id,
+          index,
+          witness,
+          null,
+          'long_click',
+        );
+      },
+      click({ snapshot, index, witness }, nextPackage) {
+        return NativeTasks.actUi(
+          snapshot.id,
+          index,
+          witness,
+          null,
+          nextPackage ? `handoff:${nextPackage}` : null,
+        );
       },
       setText({ snapshot, index, witness }, text) {
-        return NativeTasks.actUi(snapshot.id, index, witness, text);
+        return NativeTasks.actUi(snapshot.id, index, witness, text, null);
       },
     });
   } finally {

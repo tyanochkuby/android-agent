@@ -23,6 +23,7 @@ export interface Spec extends TurboModule {
     app: string,
     grant: string | null,
     attachOnly: boolean,
+    url: string | null,
   ): Promise<void>;
   observeUi(): Promise<string | null>;
   actUi(
@@ -30,6 +31,7 @@ export interface Spec extends TurboModule {
     element: number,
     witness: number,
     text: string | null,
+    action: string | null,
   ): Promise<string>;
   stopUi(): Promise<void>;
   // "true" or "false".

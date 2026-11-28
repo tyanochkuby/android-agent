@@ -13,7 +13,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { appLabels, tasks } from './src/tasks';
 import type { Task } from './src/tasks';
-import { contextBudget, fallbackContextTokens } from './src/agent';
+import { contextBudget, fallbackContextTokens, runAgent } from './src/agent';
 import { agentTools } from './src/agentTools';
 import { chatgpt } from './src/chatgpt';
 import type { Account, Connection } from './src/chatgpt';
@@ -202,7 +202,13 @@ export default function App() {
     const live = { id: sessionId, contextWindow, chatgpt: direct };
     const compactWhenIdle = () =>
       compactor.start(signal => {
-        const model = connectedModel(pairingCode, live, undefined, signal, true);
+        const model = connectedModel(
+          pairingCode,
+          live,
+          undefined,
+          signal,
+          true,
+        );
         return conversation.compactIdle(
           async (...input) => {
             try {
@@ -345,6 +351,8 @@ export default function App() {
     });
   }
 
+  const [toolMode, setToolMode] = useState(false);
+
   function askAgent() {
     const message = prompt.trim();
     setAnswer('');
@@ -353,6 +361,18 @@ export default function App() {
       try {
         const grant = await NativeTasks.beginTypedScreenAccess();
         try {
+          if (toolMode) {
+            setAnswer(
+              await runAgent(
+                '',
+                message,
+                agentTools(`manual-${Date.now()}`, grant),
+                grant ? { grant } : false,
+              ),
+            );
+            setPrompt(message);
+            return tasks.read();
+          }
           const { outcome, saved } = await ask(
             message,
             grant ? { grant } : false,
@@ -676,10 +696,24 @@ export default function App() {
           </ScrollView>
           {connected && (
             <View style={styles.composer}>
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityState={{ checked: toolMode }}
+                disabled={busy}
+                onPress={() => setToolMode(!toolMode)}
+              >
+                <Text style={styles.detail}>
+                  {toolMode ? 'Mode: Tool calls' : 'Mode: Chat'}
+                </Text>
+              </Pressable>
               <View style={styles.row}>
                 <TextInput
                   accessibilityLabel="Agent prompt"
-                  placeholder="What should Android do?"
+                  placeholder={
+                    toolMode
+                      ? '[{"tool":"observe_ui"}]'
+                      : 'What should Android do?'
+                  }
                   placeholderTextColor="#A4AB9B"
                   style={[styles.input, styles.grow]}
                   multiline

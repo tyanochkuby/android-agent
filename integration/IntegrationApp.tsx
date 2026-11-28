@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
+import { runAgent } from '../src/agent';
+import { agentTools } from '../src/agentTools';
 import NativeTasks from '../src/native/NativeTasks';
 import { openStationDirections } from './mapsWorkflow';
 import { actOn, runUiWorkflow, select } from '../src/uiWorkflow';
@@ -9,13 +11,54 @@ const longText = `Station notes: ${'platform changes are announced on the depart
   8,
 )}`;
 
-async function checkFixture() {
+async function checkFixture(submitWithKeyboard: boolean) {
   return runUiWorkflow('io.github.tyanochkuby.uifixture', async ui => {
     const field = () =>
       ui.waitFor(snapshot =>
-        select(snapshot, element => element.editable, 'editable'),
+        select(
+          snapshot,
+          element => element.hint === 'Search stations',
+          'editable',
+        ),
       );
-    await actOn(field, selection => ui.setText(selection, 'Central'));
+    await actOn(field, ui.focus);
+    await actOn(
+      () =>
+        ui.waitFor(snapshot =>
+          select(snapshot, element => element.focused === true, 'editable'),
+        ),
+      selection => ui.setText(selection, 'Central'),
+    );
+    if (submitWithKeyboard) {
+      const editor = () =>
+        ui.waitFor(snapshot =>
+          select(snapshot, element => element.canSubmit === true),
+        );
+      const wrongQuery = await editor();
+      await ui.submitText(wrongQuery, 'Wrong query').then(
+        () => {
+          throw new Error('The editor accepted unexpected text.');
+        },
+        error => {
+          if (!String(error).includes('does not contain the expected text')) {
+            throw error;
+          }
+        },
+      );
+      await actOn(editor, selection => ui.submitText(selection, 'Central'));
+    } else {
+      await actOn(
+        () =>
+          ui.waitFor(snapshot =>
+            select(
+              snapshot,
+              element => element.label === 'Search stations',
+              'clickable',
+            ),
+          ),
+        ui.click,
+      );
+    }
 
     const result = () =>
       ui.waitFor(snapshot =>
@@ -44,27 +87,99 @@ async function checkFixture() {
       throw new Error('Long text was not observed whole.');
     }
 
-    await actOn(
-      () =>
-        ui.waitFor(snapshot =>
-          select(
-            snapshot,
-            element => element.label === 'Open Settings',
-            'clickable',
-          ),
+    const leave = () =>
+      ui.waitFor(snapshot =>
+        select(
+          snapshot,
+          element => element.label === 'Open Settings',
+          'clickable',
         ),
-      ui.click,
-    );
-    try {
-      await ui.waitFor(snapshot =>
-        select(snapshot, element => element.label === 'Settings'),
       );
-    } catch (error) {
-      if (/session ended|lost the foreground/.test(String(error))) return;
-      throw error;
+    if (!submitWithKeyboard) {
+      const selection = await leave();
+      await NativeTasks.setScreenSharing(false);
+      try {
+        await ui.click(selection);
+      } catch (error) {
+        if (/screen sharing is off|screen access ended/i.test(String(error)))
+          return;
+        throw error;
+      }
+      throw new Error(
+        'The session accepted a click after screen sharing ended.',
+      );
     }
-    throw new Error('The session could still read after switching apps.');
+
+    await actOn(leave, selection =>
+      ui.click(selection, 'com.android.settings'),
+    );
+    await ui.waitFor(snapshot => select(snapshot, (_, index) => index === 0));
   });
+}
+
+async function checkPhotos() {
+  return runUiWorkflow('io.github.tyanochkuby.uifixture', async ui => {
+    const control = (
+      label: string,
+      capability: 'clickable' | 'longClickable' = 'clickable',
+    ) =>
+      ui.waitFor(snapshot =>
+        select(snapshot, element => element.label === label, capability),
+      );
+    const checked = (label: string, value: boolean) =>
+      ui.waitFor(snapshot =>
+        select(
+          snapshot,
+          element => element.label === label && element.checked === value,
+        ),
+      );
+
+    await actOn(() => control('Sample photos'), ui.click);
+    await checked('Lake', false);
+    await actOn(() => control('Lake', 'longClickable'), ui.longClick);
+    await checked('Lake', true);
+    await actOn(() => control('Park'), ui.click);
+    await checked('Park', true);
+    await checked('Park copy', false);
+    await actOn(() => control('Preview share'), ui.click);
+    await ui.waitFor(snapshot =>
+      select(
+        snapshot,
+        element => element.label === 'Share preview: Lake, Park',
+      ),
+    );
+    await actOn(
+      () => control('Open Sharesheet'),
+      selection => ui.click(selection, 'com.android.intentresolver'),
+    );
+  });
+}
+
+async function checkLongRun() {
+  const started = Date.now();
+  const calls = [
+    { tool: 'open_app', packageName: 'io.github.tyanochkuby.uifixture' },
+    ...Array.from({ length: 20 }, () => ({ tool: 'observe_ui' })),
+    { tool: 'click', match: { label: 'Sample photos' } },
+    { tool: 'observe_ui' },
+    { tool: 'finish', message: 'Verified.' },
+  ];
+  let rounds = 0;
+  await runAgent(
+    'Open the sample photos',
+    async (_, input) => {
+      if (
+        rounds === calls.length - 1 &&
+        !input.at(-1)?.content.includes('"label":"Park copy"')
+      ) {
+        throw new Error('The late action did not reach the photo screen.');
+      }
+      return JSON.stringify([calls[rounds++]]);
+    },
+    agentTools('integration'),
+    true,
+  );
+  console.info(`Long workflow: ${rounds} rounds in ${Date.now() - started} ms`);
 }
 
 export default function IntegrationApp() {
@@ -84,7 +199,16 @@ export default function IntegrationApp() {
 
   return (
     <View style={styles.screen}>
-      <Button title="Run fixture workflow" onPress={() => run(checkFixture)} />
+      <Button
+        title="Run fixture workflow"
+        onPress={() => run(() => checkFixture(true))}
+      />
+      <Button
+        title="Run button search workflow"
+        onPress={() => run(() => checkFixture(false))}
+      />
+      <Button title="Run long workflow" onPress={() => run(checkLongRun)} />
+      <Button title="Run photo workflow" onPress={() => run(checkPhotos)} />
       <Button
         title="Run Maps workflow"
         onPress={() => run(openStationDirections)}

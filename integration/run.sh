@@ -20,6 +20,9 @@ adb install -r android/fixture/build/outputs/apk/debug/fixture-debug.apk
 for ((attempt=0; attempt<30; attempt++)); do
   if curl --silent --fail http://127.0.0.1:8081/status | grep -q packager-status:running; then
     python3 integration/smoke.py
+    python3 integration/smoke.py "Run button search workflow"
+    python3 integration/smoke.py "Run photo workflow"
+    python3 integration/smoke.py "Run long workflow"
     exit
   fi
   sleep 1
