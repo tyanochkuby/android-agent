@@ -150,7 +150,7 @@ async function checkPhotos() {
     );
     await actOn(
       () => control('Open Sharesheet'),
-      selection => ui.click(selection, 'com.android.intentresolver'),
+      selection => ui.click(selection, 'sharesheet'),
     );
   });
 }

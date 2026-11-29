@@ -43,6 +43,7 @@ import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.widget.TextView
 import androidx.annotation.RequiresApi
+import io.github.tyanochkuby.androidagent.TaskModule
 import io.github.tyanochkuby.androidagent.R
 import io.github.tyanochkuby.androidagent.tasks.ScreenConsent
 import io.github.tyanochkuby.androidagent.tasks.ScreenGrants
@@ -87,6 +88,10 @@ class AssistantService : VoiceInteractionService() {
         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
         Uri.fromParts("package", packageName, null),
       ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      return
+    }
+    if (!TaskModule.hasSavedConnection(this)) {
+      showCard("Sign in with ChatGPT in Android Agent.")
       return
     }
     if (!speechModel.installed) {

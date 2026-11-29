@@ -54,7 +54,7 @@ const screenTools = `Screen tools require Share screen with the agent.
 {"tool":"focus","match":{"resourceId":"query"}}
 {"tool":"set_text","match":{"resourceId":"query"},"text":"example"}
 {"tool":"submit_text","match":{"resourceId":"query"},"text":"example"}
-For an explicit app handoff, add nextPackage to click. This waits for that app without launching it.
+Use nextPackage:"sharesheet" when clicking Share to follow Android’s chooser. Inside it, use nextPackage with the chosen app’s package. This follows the handoff in place.
 Match one control by exact label, description, or resourceId. Editable labels show hints. Use {"focused":true} for an unlabeled focused editor. Keyboard submit needs canSubmit on the focused editor and its exact text. Otherwise click a visible Search button. Observe the outcome after dispatch. Change the action or screen before retrying a failure.`;
 
 const protocol = `Return a JSON array of one to eight tool calls. Calls run in order.
@@ -223,7 +223,7 @@ function parseDecision(value: unknown): Decision {
         return { tool, match: parseSelector(match) };
       if (
         typeof nextPackage === 'string' &&
-        /^(android|[A-Za-z]\w*(\.[A-Za-z]\w*)+)$/.test(nextPackage)
+        /^(sharesheet|android|[A-Za-z]\w*(\.[A-Za-z]\w*)+)$/.test(nextPackage)
       )
         return { tool, match: parseSelector(match), nextPackage };
       break;

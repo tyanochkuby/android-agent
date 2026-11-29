@@ -15,6 +15,7 @@ jest.mock('../src/native/NativeTasks', () => ({
     readSettings: jest.fn(),
     saveSettings: jest.fn(),
     finishVoiceTurn: jest.fn(),
+    startVoiceTimer: jest.fn(async () => 'issued'),
     chatgptStatus: jest.fn(async () => null),
     chatgptSignIn: jest.fn(),
     chatgptCancelSignIn: jest.fn(),
@@ -73,20 +74,24 @@ test('runs the transcript as a saved turn and returns the reply', async () => {
   );
 });
 
-test('refuses Android actions and never submits a task', async () => {
+test('routes a spoken countdown to Clock without screen sharing', async () => {
   model
-    .mockResolvedValueOnce('[{"tool":"start_timer","seconds":60}]')
-    .mockResolvedValueOnce('[{"tool":"finish","message":"Open the app."}]');
+    .mockResolvedValueOnce('[{"tool":"start_timer","seconds":1800}]')
+    .mockResolvedValueOnce(
+      '[{"tool":"finish","message":"Requested a 30-minute timer."}]',
+    );
 
-  await voiceTurn({ id: 'voice-2', transcript: 'Start a timer' });
+  await voiceTurn({
+    id: 'voice-2',
+    transcript: 'Wake me up in thirty minutes.',
+  });
 
+  expect(NativeTasks.startVoiceTimer).toHaveBeenCalledWith('voice-2', 1800);
   expect(NativeTasks.submit).not.toHaveBeenCalled();
-  expect(JSON.stringify(model.mock.calls[1][1])).toContain(
-    'Voice prompts are text-only.',
-  );
+  expect(JSON.stringify(model.mock.calls[1][1])).toContain('issued');
   expect(NativeTasks.finishVoiceTurn).toHaveBeenCalledWith(
     'voice-2',
-    'Open the app.',
+    'Requested a 30-minute timer.',
     false,
   );
 });

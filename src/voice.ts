@@ -26,7 +26,7 @@ const received = new Set<string>();
 // Headless task for one final transcript. Runs it through the same path as typed prompts and hands the
 // reply or failure back to Android. Without `screen` the prompt is text-only. With it, the agent can
 // read `screen.source`, the app the user asked from, and open other apps under the native `grant`.
-// Timers still need Android Agent in front. A repeated `id` is ignored, so a duplicate delivery never
+// A repeated `id` is ignored, so a duplicate delivery never
 // starts a second turn. Nothing is queued: a busy runtime reports busy.
 export async function voiceTurn({
   id,
@@ -42,14 +42,18 @@ export async function voiceTurn({
   let text: string;
   let failed = true;
   try {
-    const run = exclusive(() =>
-      screen
+    const run = exclusive(() => {
+      const startTimer = async (seconds: number) => ({
+        status: await NativeTasks.startVoiceTimer(id, seconds),
+        detail: 'Sent a timer request to Clock. Check Clock for the countdown.',
+      });
+      return screen
         ? ask(transcript.trim(), screen, turn => ({
             ...agentTools(turn, screen.grant),
-            startTimer: refuse,
+            startTimer,
           }))
-        : ask(transcript.trim(), false, () => textOnly),
-    );
+        : ask(transcript.trim(), false, () => ({ ...textOnly, startTimer }));
+    });
     if (run) {
       const { outcome } = await run;
       failed = 'failure' in outcome;

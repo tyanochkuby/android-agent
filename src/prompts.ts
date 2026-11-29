@@ -1,4 +1,4 @@
-import { contextBudget, runAgent, ScreenAccessEnded } from './agent';
+import { contextBudget, runAgent } from './agent';
 import type { AgentTools, Model, Screen } from './agent';
 import { chatgpt } from './chatgpt';
 import { companion } from './companion';
@@ -162,15 +162,24 @@ export async function ask(
     };
   } catch (error) {
     compactor.report(undefined);
-    // Like a failed typed prompt, any failure ends the connection and its history consent.
+    // The native client refreshes credentials. Ordinary task or network failures
+    // leave the saved connection and its history consent intact.
     if (
-      config.session &&
-      !(error instanceof ScreenAccessEnded) &&
-      !(
-        error instanceof Error &&
-        'code' in error &&
-        error.code === 'screen_sharing_off'
-      )
+      config.session?.chatgpt &&
+      error instanceof Error &&
+      'code' in error &&
+      [
+        'signed_out',
+        'reauth_required',
+        'unauthorized',
+        'invalid_grant',
+        'invalid_refresh_token',
+        'token_expired',
+        'refresh_token_expired',
+        'refresh_token_invalidated',
+        'refresh_token_reused',
+        'plan_usage_declined',
+      ].includes(String(error.code))
     ) {
       await settings.disconnect().catch(() => {});
     }

@@ -10,6 +10,7 @@ import { instructions } from '../src/agent';
 import type { Model } from '../src/agent';
 import { idleDelayMs } from '../src/idleCompaction';
 import { voiceTurn } from '../src/voice';
+import { settings } from '../src/settings';
 
 jest.mock(
   'react-native-safe-area-context',
@@ -487,7 +488,10 @@ describe('history without sharing', () => {
     await ask('My dog is Rex.');
     respond.mockRejectedValueOnce(new Error('Network down.'));
     await ask('Hello');
-    expect(JSON.parse(storedSettings!).session).toBeUndefined();
+    expect(JSON.parse(storedSettings!).session).toMatchObject({
+      chatgpt: true,
+    });
+    await act(() => settings.disconnect());
     const companionModel = jest
       .fn()
       .mockResolvedValue('[{"tool":"finish","message":"Companion reply."}]');
@@ -504,6 +508,7 @@ describe('history without sharing', () => {
     } finally {
       bridge.mockRestore();
     }
+    await act(() => settings.disconnect());
     await fireEvent.press(
       screen.getByRole('button', { name: 'Continue with ChatGPT' }),
     );

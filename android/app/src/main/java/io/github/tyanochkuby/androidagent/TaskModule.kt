@@ -266,6 +266,13 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       session["id"]?.jsonPrimitive?.contentOrNull == account
   }
 
+  override fun startVoiceTimer(id: String, seconds: Double, promise: Promise) = respond(promise) {
+    require(seconds in 1.0..86_400.0 && seconds % 1 == 0.0)
+    check(Build.VERSION.SDK_INT >= 36)
+    VoiceTurns.startTimer(id, context, seconds.toInt())
+    "issued"
+  }
+
   override fun finishVoiceTurn(id: String, text: String, failed: Boolean, promise: Promise) = respond(promise) {
     VoiceTurns.finish(id, text, failed)
     null
@@ -385,14 +392,21 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   }
 
   override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, action: String?, promise: Promise) = respond(promise) {
+    var command = action
     if (action?.startsWith("handoff:") == true) {
       val destination = action.substringAfter(':')
-      require(text == null && (destination == "android" || destination.matches(PACKAGE_NAME)))
+      require(text == null && (destination == "sharesheet" || destination == "android" || destination.matches(PACKAGE_NAME)))
+      if (destination == "sharesheet") {
+        val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*"), null)
+        val systemPackage = context.packageManager.resolveActivity(chooser, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
+          ?.activityInfo?.packageName ?: error("Android Sharesheet is unavailable.")
+        command = "handoff:$systemPackage"
+      }
     }
     require(element in 0.0..399.0 && element % 1 == 0.0)
     require(witness in 0.0..399.0 && witness % 1 == 0.0)
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
-    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text, action)
+    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text, command)
   }
 
   override fun stopUi(promise: Promise) = respond(promise) {
@@ -426,7 +440,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       } catch (error: CancellationException) {
         throw error
       } catch (error: Exception) {
-        promise.reject(if (error is ChatGPTException && error.code == "screen_sharing_off") error.code else "E_TASK", error)
+        promise.reject(if (error is ChatGPTException) error.code else "E_TASK", error)
       }
     }
   }
@@ -434,6 +448,13 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   companion object {
     private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     private const val SETTINGS = "settings"
+    internal fun hasSavedConnection(context: Context): Boolean = runCatching {
+      val saved = context.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString(SETTINGS, null)
+        ?: return false
+      !taskJson.parseToJsonElement(saved).jsonObject["session"]?.jsonObject
+        ?.get("id")?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+    }.getOrDefault(false)
+
     const val NAME = "NativeTasks"
   }
 }
