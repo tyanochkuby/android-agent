@@ -22,15 +22,24 @@ type Selector = {
   description?: string;
   resourceId?: string;
   focused?: true;
+  editable?: boolean;
 };
 type Decision =
   | { tool: 'start_timer'; seconds: number }
+  | { tool: 'find_apps'; name: string }
   | { tool: 'open_app'; packageName: string; url?: string }
   | { tool: 'observe_ui' }
   | { tool: 'get_screen' }
   | { tool: 'list_screenshots' }
   | { tool: 'read_screenshot'; id: string }
-  | { tool: 'click'; match: Selector; nextPackage?: string }
+  | {
+      tool: 'click';
+      match: Selector;
+      nextPackage?: string;
+      verifyLabel?: string;
+    }
+  | { tool: 'scroll_forward'; match?: Selector }
+  | { tool: 'scroll_backward'; match?: Selector }
   | { tool: 'long_click'; match: Selector }
   | { tool: 'focus'; match: Selector }
   | { tool: 'submit_text'; match: Selector; text: string }
@@ -44,6 +53,7 @@ const historyInstructions = `Earlier conversation turns are context. Act only on
 
 // Always advertised, so the prompt prefix never changes with the setting.
 const screenTools = `Screen tools require Share screen with the agent.
+{"tool":"find_apps","name":"App name"} finds an installed app by label.
 {"tool":"open_app","packageName":"com.example.app"} accepts an optional HTTPS url.
 {"tool":"observe_ui"} reads visible controls and actions.
 {"tool":"get_screen"} also captures the current window (image on supported connections).
@@ -51,11 +61,13 @@ const screenTools = `Screen tools require Share screen with the agent.
 {"tool":"read_screenshot","id":"s-20260101-120000-abc123"} recalls one.
 {"tool":"click","match":{"label":"Search"}}
 {"tool":"long_click","match":{"label":"Photo"}}
+{"tool":"scroll_forward"} or scroll_backward moves one list. Use match when several lists can scroll.
 {"tool":"focus","match":{"resourceId":"query"}}
 {"tool":"set_text","match":{"resourceId":"query"},"text":"example"}
 {"tool":"submit_text","match":{"resourceId":"query"},"text":"example"}
 Use nextPackage:"sharesheet" when clicking Share to follow Android’s chooser. Inside it, use nextPackage with the chosen app’s package. This follows the handoff in place.
-Match one control by exact label, description, or resourceId. Editable labels show hints. Use {"focused":true} for an unlabeled focused editor. Keyboard submit needs canSubmit on the focused editor and its exact text. Otherwise click a visible Search button. Observe the outcome after dispatch. Change the action or screen before retrying a failure.`;
+For a named Android Settings page, add "verifyLabel":"Page title" to click, using its exact title. Wait for the result. landing_verified confirms the page opened. landing_unverified means the click was issued but the destination could not be verified and is outside the UI session. If you get issued, observe the current page.
+Match one control by exact label, description, or resourceId. Editable labels show hints. Use editable:false to distinguish buttons from fields. Use {"focused":true} for an unlabeled focused editor. Keyboard submit needs canSubmit on the focused editor and its exact text. Otherwise click a visible Search button. Observe the outcome after dispatch. Change the action or screen before retrying a failure.`;
 
 const protocol = `Return a JSON array of one to eight tool calls. Calls run in order.
 Execution stops at an error or unavailable screen. Use the returned results to continue.
@@ -182,6 +194,7 @@ function parseSelector(value: unknown): Selector {
     const field = value[key];
     if (typeof field === 'string' && field.trim()) match[key] = field;
   }
+  if (typeof value.editable === 'boolean') match.editable = value.editable;
   if (value.focused === true) match.focused = true;
   if (!Object.keys(match).length)
     throw new Error('Provide a control selector.');
@@ -194,6 +207,14 @@ function parseDecision(value: unknown): Decision {
   switch (tool) {
     case 'start_timer':
       if (integer(seconds, 1, 86_400)) return { tool, seconds };
+      break;
+    case 'find_apps':
+      if (
+        typeof value.name === 'string' &&
+        value.name.trim() &&
+        value.name.length <= 80
+      )
+        return { tool, name: value.name };
       break;
     case 'open_app':
       if (
@@ -219,15 +240,32 @@ function parseDecision(value: unknown): Decision {
       break;
     case 'click': {
       const nextPackage = value.nextPackage;
-      if (nextPackage === undefined)
-        return { tool, match: parseSelector(match) };
+      const verifyLabel = value.verifyLabel;
+      if (nextPackage === undefined) {
+        if (verifyLabel === undefined)
+          return { tool, match: parseSelector(match) };
+        if (
+          typeof verifyLabel === 'string' &&
+          verifyLabel.trim() &&
+          verifyLabel.length <= 200
+        )
+          return { tool, match: parseSelector(match), verifyLabel };
+        break;
+      }
       if (
+        verifyLabel === undefined &&
         typeof nextPackage === 'string' &&
         /^(sharesheet|android|[A-Za-z]\w*(\.[A-Za-z]\w*)+)$/.test(nextPackage)
       )
         return { tool, match: parseSelector(match), nextPackage };
       break;
     }
+    case 'scroll_forward':
+    case 'scroll_backward':
+      return {
+        tool,
+        match: match === undefined ? undefined : parseSelector(match),
+      };
     case 'long_click':
     case 'focus':
       return { tool, match: parseSelector(match) };
@@ -274,6 +312,7 @@ function parseDecisions(raw: string): Decision[] | undefined {
 
 export type AgentTools = {
   startTimer: (seconds: number) => Promise<unknown>;
+  findApps?: (name: string) => Promise<unknown>;
   openApp: (
     packageName: string,
     attachOnly?: boolean,
@@ -293,7 +332,14 @@ export type AgentTools = {
     index: number,
     witness: number,
     text: string | null,
-    action?: 'focus' | 'submit_text' | 'long_click' | `handoff:${string}`,
+    action?:
+      | 'focus'
+      | 'submit_text'
+      | 'long_click'
+      | 'scroll_forward'
+      | 'scroll_backward'
+      | `handoff:${string}`
+      | `verify_landing:${string}`,
   ) => Promise<string>;
   closeUi: () => Promise<void>;
   // Receives the number of calls the turn ran and how many failed or were refused. Carries no content.
@@ -422,6 +468,8 @@ export async function runAgent(
       focused: element.focused || undefined,
       canSubmit: element.canSubmit || undefined,
       longClickable: element.longClickable || undefined,
+      scrollForward: element.scrollForward || undefined,
+      scrollBackward: element.scrollBackward || undefined,
       checked: element.checked ?? undefined,
     }));
   }
@@ -438,6 +486,10 @@ export async function runAgent(
         // A failed response can leave the native dispatch outcome uncertain.
         timerRequested = true;
         return tools.startTimer(decision.seconds);
+      case 'find_apps':
+        requireScreen();
+        if (!tools.findApps) throw new Error('App lookup is unavailable.');
+        return tools.findApps(decision.name);
       case 'open_app':
         requireScreen();
         // Only a request asked over another app can move between apps.
@@ -471,6 +523,8 @@ export async function runAgent(
       }
       case 'observe_ui':
       case 'click':
+      case 'scroll_forward':
+      case 'scroll_backward':
       case 'long_click':
       case 'focus':
       case 'submit_text':
@@ -489,15 +543,19 @@ export async function runAgent(
           click: 'clickable',
           set_text: 'editable',
           focus: 'focusable',
+          scroll_forward: 'scrollForward',
+          scroll_backward: 'scrollBackward',
           long_click: 'longClickable',
           submit_text: 'canSubmit',
         } as const;
         const selection = select(
           snapshot,
           (_, index) =>
-            (Object.keys(match) as (keyof Selector)[]).every(
-              key => visible[index][key] === match[key],
-            ),
+            !match
+              ? !!visible[index][capability[decision.tool]]
+              : (Object.keys(match) as (keyof Selector)[]).every(
+                  key => visible[index][key] === match[key],
+                ),
           capability[decision.tool],
         );
         if (!selection)
@@ -511,19 +569,31 @@ export async function runAgent(
           throw new Error(
             'This request already opened its maximum number of apps.',
           );
-        const status = destination
-          ? await tools.actUi(
-              snapshot.id,
-              index,
-              witness,
-              null,
-              `handoff:${destination}`,
-            )
-          : action === 'focus' ||
-            action === 'submit_text' ||
-            action === 'long_click'
-          ? await tools.actUi(snapshot.id, index, witness, value, action)
-          : await tools.actUi(snapshot.id, index, witness, value);
+        const verifyLabel =
+          decision.tool === 'click' ? decision.verifyLabel : undefined;
+        const status =
+          destination || verifyLabel
+            ? await tools.actUi(
+                snapshot.id,
+                index,
+                witness,
+                null,
+                destination
+                  ? `handoff:${destination}`
+                  : `verify_landing:${verifyLabel}`,
+              )
+            : action === 'focus' ||
+              action === 'submit_text' ||
+              action === 'long_click' ||
+              action === 'scroll_forward' ||
+              action === 'scroll_backward'
+            ? await tools.actUi(snapshot.id, index, witness, value, action)
+            : await tools.actUi(snapshot.id, index, witness, value);
+        if (
+          verifyLabel &&
+          (status === 'landing_verified' || status === 'landing_unverified')
+        )
+          return { status, label: verifyLabel };
         if (status !== 'issued')
           throw new ScreenChanged('The screen changed before the action.');
         if (destination) {
@@ -622,6 +692,7 @@ export async function runAgent(
             // The action may have changed the screen before anything read it again.
             failedCalls.clear();
           }
+          if (decision.tool === 'click' && decision.verifyLabel) break;
         } catch (error) {
           failed++;
           if (usesScreen) await ensureScreenAccess();

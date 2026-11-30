@@ -19,6 +19,7 @@ export const agentTools = (
     );
     return tasks.waitForTimer(id);
   },
+  findApps: async name => JSON.parse(await NativeTasks.findApps(name)),
   openApp: (app, attachOnly = false, url) =>
     NativeTasks.startUi(app, grant, attachOnly, url ?? null),
   screenStillAllowed: async () =>

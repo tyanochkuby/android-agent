@@ -8,7 +8,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
+      <intent>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent>
       <intent><action android:name="android.intent.action.CHOOSER" /></intent>
+      <intent><action android:name="android.intent.action.SET_WALLPAPER" /></intent>
       <package android:name="com.google.android.calculator" />
       <package android:name="com.google.android.apps.maps" />
     </queries>

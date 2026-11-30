@@ -2,6 +2,8 @@ package io.github.tyanochkuby.androidagent.tasks
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -33,6 +36,8 @@ internal data class UiElement(
   val focused: Boolean,
   val canSubmit: Boolean,
   val longClickable: Boolean,
+  val scrollForward: Boolean,
+  val scrollBackward: Boolean,
   val checked: Boolean?,
   val hint: String?,
 )
@@ -54,6 +59,7 @@ internal class UiSession(
 
   private var snapshot: SelectionSnapshot? = null
   private var expectedHandoff: String? = null
+  private var checkingLanding = false
   private var windowId: Int? = null
   @Volatile private var stopped = false
 
@@ -63,6 +69,7 @@ internal class UiSession(
 
   fun stop() {
     expectedHandoff = null
+    checkingLanding = false
     stopped = true
     snapshot = null
   }
@@ -147,14 +154,13 @@ internal class UiSession(
   }
 
   @RequiresApi(34)
-  private suspend fun verifyUnprotectedWindow(windowId: Int, currentWindow: () -> Int? = { withRoot { it.windowId } }) {
-    withTimeout(2_000) {
-      while (true) {
-        check(currentWindow() == windowId) { "The window changed before it could be verified." }
+  private suspend fun verifyUnprotectedWindow(windowId: Int, currentWindow: () -> Int? = { withRoot { it.windowId } }): Boolean =
+    withTimeoutOrNull(2_000) {
+      while (currentWindow() == windowId) {
         when (val result = screenshot(windowId)) {
           is AccessibilityService.ScreenshotResult -> {
             result.hardwareBuffer.close()
-            return@withTimeout
+            return@withTimeoutOrNull currentWindow() == windowId
           }
           AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT,
           AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> delay(SCREENSHOT_INTERVAL_MS)
@@ -165,8 +171,8 @@ internal class UiSession(
           else -> error("Android could not verify the window (screenshot error $result).")
         }
       }
-    }
-  }
+      false
+    } ?: false
 
   suspend fun act(snapshotId: String, elementIndex: Int, witnessIndex: Int, text: String?, action: String?): String {
     val previous = snapshot
@@ -175,13 +181,15 @@ internal class UiSession(
       return "stale"
     }
     val destination = action?.takeIf { it.startsWith("handoff:") }?.substringAfter(':')
+    val landingLabel = action?.takeIf { it.startsWith("verify_landing:") }?.substringAfter(':')
+    require(landingLabel == null || (text == null && landingLabel.isNotBlank() && landingLabel.length <= 200))
     if (destination != null) {
       require(destination != targetPackage && destination != observer.packageName)
     }
     if (action != null) {
       if (withRoot { it.windowId } != previous.ui.windowId) return "stale"
       check(Build.VERSION.SDK_INT >= 34) { "Checking this window for protected content needs Android 14." }
-      verifyUnprotectedWindow(previous.ui.windowId)
+      if (!verifyUnprotectedWindow(previous.ui.windowId)) return "stale"
       if (snapshot !== previous) return "stale"
     }
     snapshot = null
@@ -215,13 +223,22 @@ internal class UiSession(
             check(expected.longClickable) { "This element does not support long press." }
             return@atPath node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
           }
+          "scroll_forward" -> {
+            check(expected.scrollForward) { "This list cannot scroll forward." }
+            return@atPath node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+          }
+          "scroll_backward" -> {
+            check(expected.scrollBackward) { "This list cannot scroll backward." }
+            return@atPath node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+          }
           null -> Unit
-          action.takeIf { destination != null } -> Unit
+          action.takeIf { destination != null || landingLabel != null } -> Unit
           else -> error("Unsupported UI action.")
         }
         if (text == null) {
           check(expected.clickable) { "This element does not support click." }
           expectedHandoff = destination
+          checkingLanding = landingLabel != null
           node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         } else {
           require(text.length <= 500) { "Text is too long." }
@@ -234,7 +251,10 @@ internal class UiSession(
       }
     }
     if (accepted == null) return "stale"
-    if (!accepted) expectedHandoff = null
+    if (!accepted) {
+      expectedHandoff = null
+      checkingLanding = false
+    }
     check(accepted) { "Android did not accept the action." }
     if (destination != null) {
       try {
@@ -243,10 +263,10 @@ internal class UiSession(
             val window = observer.activeWindowId(destination)
             if (window != null) {
               check(Build.VERSION.SDK_INT >= 34)
-              verifyUnprotectedWindow(window) {
+              val verified = verifyUnprotectedWindow(window) {
                 observer.activeWindowId(destination).takeIf { hasAccess() }
               }
-              check(hasAccess() && observer.activeWindowId(destination) == window) {
+              check(verified && hasAccess() && observer.activeWindowId(destination) == window) {
                 "The destination window changed."
               }
               targetPackage = destination
@@ -263,11 +283,68 @@ internal class UiSession(
         throw error
       }
     }
-    return "issued"
+    return if (landingLabel == null) "issued" else checkLanding(landingLabel)
+  }
+
+  /** Checks one expected title after a click without granting access to the destination. */
+  @RequiresApi(34)
+  private suspend fun checkLanding(label: String): String {
+    var destination: String? = null
+    try {
+      return withTimeoutOrNull(2_500) {
+        while (hasAccess()) {
+          val active = observer.activePackage()
+          if (active != null && active != targetPackage) {
+            if (destination == null) destination = active
+            if (active != destination || !isSystemApp(active)) return@withTimeoutOrNull "landing_unverified"
+            val window = observer.activeWindowId(active)
+            if (window != null && verifyUnprotectedWindow(window) {
+                observer.activeWindowId(active).takeIf { hasAccess() }
+              }) {
+              val root = observer.rootInActiveWindow
+              if (root != null) {
+                val found = useNode(root) {
+                  hasAccess() && root.windowId == window && containsLabel(root, active, label, intArrayOf(400), 0)
+                }
+                if (found && hasAccess() && observer.activeWindowId(active) == window)
+                  return@withTimeoutOrNull "landing_verified"
+              }
+            }
+          }
+          delay(200)
+        }
+        "landing_unverified"
+      } ?: if (hasAccess() && destination == null && observer.activePackage() == targetPackage) {
+        "issued"
+      } else "landing_unverified"
+    } finally {
+      checkingLanding = false
+      if (destination != null || observer.activePackage() != targetPackage) stop()
+    }
+  }
+
+  @RequiresApi(34)
+  private fun containsLabel(node: AccessibilityNodeInfo, pkg: String, label: String, remaining: IntArray, depth: Int): Boolean {
+    if (remaining[0]-- <= 0 || depth > 20 || node.packageName?.toString() != pkg ||
+      node.isPassword || node.isAccessibilityDataSensitive
+    ) return false
+    if (node.isVisibleToUser && node.text?.toString() == label) return true
+    for (index in 0 until node.childCount) {
+      if (remaining[0] <= 0) break
+      val child = childAt(node, index) ?: continue
+      if (useNode(child) { containsLabel(child, pkg, label, remaining, depth + 1) }) return true
+    }
+    return false
+  }
+
+  private fun isSystemApp(pkg: String): Boolean = try {
+    observer.packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
+  } catch (_: PackageManager.NameNotFoundException) {
+    false
   }
 
   fun foregroundChanged(activePackage: String?) {
-    if (windowId != null && activePackage != null &&
+    if (!checkingLanding && windowId != null && activePackage != null &&
       activePackage != targetPackage && activePackage != expectedHandoff
     ) stop()
   }
@@ -276,6 +353,7 @@ internal class UiSession(
     val now = SystemClock.elapsedRealtime()
     if (!hasAccess()) stop()
     check(!stopped) { "The UI session ended. Return to Android Agent to start again." }
+    if (Build.VERSION.SDK_INT >= 33) observer.clearCache()
     val root = observer.rootInActiveWindow
     if (root == null) {
       check(windowId == null && now < launchDeadline) { "The target window is unavailable." }
@@ -325,14 +403,16 @@ internal class UiSession(
     val editable = node.isEnabled && AccessibilityNodeInfo.ACTION_SET_TEXT in actions
     val clickable = node.isEnabled && AccessibilityNodeInfo.ACTION_CLICK in actions
     val longClickable = node.isEnabled && AccessibilityNodeInfo.ACTION_LONG_CLICK in actions
-    if (label.isBlank() && !editable && !clickable && !longClickable) return null
+    val scrollForward = node.isEnabled && AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in actions
+    val scrollBackward = node.isEnabled && AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in actions
+    if (label.isBlank() && !editable && !clickable && !longClickable && !scrollForward && !scrollBackward) return null
     val focused = editable && node.isFocused
     val focusable = editable && (focused || AccessibilityNodeInfo.ACTION_FOCUS in actions)
     val canSubmit = focused && Build.VERSION.SDK_INT >= 30 &&
       AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id in actions
     return UiElement(
       path, label, node.contentDescription?.toString()?.take(limit), node.viewIdResourceName,
-      node.className?.toString(), editable, clickable, focusable, focused, canSubmit, longClickable,
+      node.className?.toString(), editable, clickable, focusable, focused, canSubmit, longClickable, scrollForward, scrollBackward,
       node.isChecked.takeIf { node.isCheckable },
       if (editable && Build.VERSION.SDK_INT >= 26) node.hintText?.toString()?.take(limit) else null,
     )

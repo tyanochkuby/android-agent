@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AppState,
+  Keyboard,
   KeyboardAvoidingView,
   Pressable,
   ScrollView,
@@ -355,6 +356,7 @@ export default function App() {
 
   function askAgent() {
     const message = prompt.trim();
+    Keyboard.dismiss();
     setAnswer('');
     setPrompt('');
     return handle(async () => {

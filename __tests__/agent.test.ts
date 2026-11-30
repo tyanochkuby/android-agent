@@ -10,6 +10,7 @@ import type { AgentTools, Model, Screenshot } from '../src/agent';
 function device() {
   return {
     startTimer: jest.fn<ReturnType<AgentTools['startTimer']>, [number]>(),
+    findApps: jest.fn().mockResolvedValue([]),
     openApp: jest.fn().mockResolvedValue(undefined),
     observeUi: jest.fn().mockResolvedValue({
       id: 'maps-current',
@@ -169,6 +170,44 @@ test('reads the destination after a click handoff without relaunching it', async
     'com.example.destination',
   );
 });
+
+test.each(['landing_verified', 'landing_unverified'])(
+  'reports %s after checking an Android settings page',
+  async status => {
+    const tools = device();
+    tools.actUi.mockResolvedValueOnce(status);
+    const model = decisions({
+      tool: 'open_app',
+      packageName: 'com.android.settings',
+    });
+    model.mockResolvedValueOnce(
+      JSON.stringify([
+        {
+          tool: 'click',
+          match: { label: 'Search here' },
+          verifyLabel: 'Search here',
+        },
+        { tool: 'observe_ui' },
+      ]),
+    );
+    model.mockResolvedValueOnce(
+      JSON.stringify([{ tool: 'finish', message: 'Finished.' }]),
+    );
+
+    await runAgent('Open the page', model, tools, true);
+
+    expect(tools.actUi).toHaveBeenCalledWith(
+      'maps-current',
+      0,
+      0,
+      null,
+      'verify_landing:Search here',
+    );
+    expect(model.mock.calls[2][1].at(-1)?.content).toContain(status);
+    expect(tools.openApp).toHaveBeenCalledTimes(1);
+    expect(tools.observeUi).toHaveBeenCalledTimes(1);
+  },
+);
 
 test('screen tools are always advertised and explain how to turn sharing on', async () => {
   const tools = device();

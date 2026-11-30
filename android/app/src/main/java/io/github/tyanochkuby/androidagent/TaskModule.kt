@@ -307,6 +307,23 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   private var uiSession: UiSession? = null
 
+  override fun findApps(name: String, promise: Promise) = respond(promise) {
+    check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
+    require(name.isNotBlank() && name.length <= 80)
+    val manager = context.packageManager
+    val query = name.trim()
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val matches = manager.queryIntentActivities(launcher, 0).asSequence()
+      .map { it.loadLabel(manager).toString() to it.activityInfo.packageName }
+      .filter { (label, _) -> label.contains(query, ignoreCase = true) }
+      .distinct()
+      .sortedBy { (label, _) -> !label.equals(query, ignoreCase = true) }
+      .take(12)
+      .map { (label, packageName) -> mapOf("name" to label, "packageName" to packageName) }
+      .toList()
+    taskJson.encodeToString(matches)
+  }
+
   override fun startUi(app: String, grant: String?, attachOnly: Boolean, url: String?, promise: Promise) = respond(promise) {
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
     check(uiSession == null) { "Close the current UI session first." }
@@ -333,13 +350,13 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       }
       check(screenAccessActive(grant)) { "Screen access for this request ended." }
       val activity = foreground.activity
-      if (link != null) {
-        activity.startActivity(link)
+      val launch = link ?: activity.packageManager.getLaunchIntentForPackage(app)
+      if (launch != null) {
+        activity.startActivity(launch)
       } else if (Build.VERSION.SDK_INT >= 33) {
         activity.startIntentSender(activity.packageManager.getLaunchIntentSenderForPackage(app), null, 0, 0, 0)
       } else {
-        val launch = checkNotNull(activity.packageManager.getLaunchIntentForPackage(app)) { "Install the target app first." }
-        activity.startActivity(launch)
+        throw IllegalStateException("Install the target app first.")
       }
       observer.session = session
       null
@@ -385,10 +402,13 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   override fun observeUi(promise: Promise) = respond(promise) {
     val session = checkNotNull(uiSession)
-    // React Native timers can pause when the target app opens.
-    delay(250)
-    check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
-    session.observe()?.let { taskJson.encodeToString(it) }
+    // Let a cold start reach the foreground even if React Native timers are paused.
+    repeat(8) {
+      delay(250)
+      check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
+      session.observe()?.let { return@respond taskJson.encodeToString(it) }
+    }
+    null
   }
 
   override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, action: String?, promise: Promise) = respond(promise) {

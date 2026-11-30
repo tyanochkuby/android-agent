@@ -11,6 +11,8 @@ type Element = {
   focused?: boolean;
   canSubmit?: boolean;
   longClickable?: boolean;
+  scrollForward?: boolean;
+  scrollBackward?: boolean;
   checked?: boolean | null;
 };
 
@@ -25,7 +27,9 @@ export function select(
     | 'editable'
     | 'focusable'
     | 'canSubmit'
-    | 'longClickable',
+    | 'longClickable'
+    | 'scrollForward'
+    | 'scrollBackward',
 ): Selection | undefined {
   const indices = new Map<number, number>();
   for (const [index, element] of snapshot.elements.entries()) {
