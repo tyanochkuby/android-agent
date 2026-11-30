@@ -10,6 +10,7 @@ import type { AgentTools, Model, Screenshot } from '../src/agent';
 function device() {
   return {
     startTimer: jest.fn<ReturnType<AgentTools['startTimer']>, [number]>(),
+    openSettings: jest.fn().mockResolvedValue('issued'),
     findApps: jest.fn().mockResolvedValue([]),
     openApp: jest.fn().mockResolvedValue(undefined),
     observeUi: jest.fn().mockResolvedValue({
@@ -208,6 +209,21 @@ test.each(['landing_verified', 'landing_unverified'])(
     expect(tools.observeUi).toHaveBeenCalledTimes(1);
   },
 );
+
+test('opens a system Settings page without requiring its screen contents', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_settings', page: 'security' },
+    {
+      tool: 'finish',
+      message: 'Sent Android the request to open Security & privacy.',
+    },
+  );
+  await runAgent('Take me to Security & privacy', model, tools, true);
+  expect(tools.openSettings).toHaveBeenCalledWith('security');
+  expect(tools.observeUi).not.toHaveBeenCalled();
+  expect(model.mock.calls[1][1].at(-1)?.content).toContain('issued');
+});
 
 test('screen tools are always advertised and explain how to turn sharing on', async () => {
   const tools = device();

@@ -14,6 +14,8 @@
       </intent>
       <intent><action android:name="android.intent.action.CHOOSER" /></intent>
       <intent><action android:name="android.intent.action.SET_WALLPAPER" /></intent>
+      <intent><action android:name="android.settings.SECURITY_SETTINGS" /></intent>
+      <intent><action android:name="android.settings.DEVICE_INFO_SETTINGS" /></intent>
       <package android:name="com.google.android.calculator" />
       <package android:name="com.google.android.apps.maps" />
     </queries>

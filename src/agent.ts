@@ -24,8 +24,10 @@ type Selector = {
   focused?: true;
   editable?: boolean;
 };
+type SettingsPage = 'security' | 'about';
 type Decision =
   | { tool: 'start_timer'; seconds: number }
+  | { tool: 'open_settings'; page: SettingsPage }
   | { tool: 'find_apps'; name: string }
   | { tool: 'open_app'; packageName: string; url?: string }
   | { tool: 'observe_ui' }
@@ -55,6 +57,7 @@ const historyInstructions = `Earlier conversation turns are context. Act only on
 const screenTools = `Screen tools require Share screen with the agent.
 {"tool":"find_apps","name":"App name"} finds an installed app by label.
 {"tool":"open_app","packageName":"com.example.app"} accepts an optional HTTPS url.
+Use {"tool":"open_settings","page":"security"} for Security & privacy or page:"about" for About phone. It launches the page without opening a screen session. After issued, finish if the user only asked to open it.
 {"tool":"observe_ui"} reads visible controls and actions.
 {"tool":"get_screen"} also captures the current window (image on supported connections).
 {"tool":"list_screenshots"} lists saved images.
@@ -208,6 +211,10 @@ function parseDecision(value: unknown): Decision {
     case 'start_timer':
       if (integer(seconds, 1, 86_400)) return { tool, seconds };
       break;
+    case 'open_settings':
+      if (value.page === 'security' || value.page === 'about')
+        return { tool, page: value.page };
+      break;
     case 'find_apps':
       if (
         typeof value.name === 'string' &&
@@ -312,6 +319,7 @@ function parseDecisions(raw: string): Decision[] | undefined {
 
 export type AgentTools = {
   startTimer: (seconds: number) => Promise<unknown>;
+  openSettings?: (page: SettingsPage) => Promise<string>;
   findApps?: (name: string) => Promise<unknown>;
   openApp: (
     packageName: string,
@@ -490,6 +498,11 @@ export async function runAgent(
         requireScreen();
         if (!tools.findApps) throw new Error('App lookup is unavailable.');
         return tools.findApps(decision.name);
+      case 'open_settings':
+        requireScreen();
+        if (!tools.openSettings)
+          throw new Error('Android Settings launch is unavailable.');
+        return { status: await tools.openSettings(decision.page) };
       case 'open_app':
         requireScreen();
         // Only a request asked over another app can move between apps.
@@ -692,7 +705,11 @@ export async function runAgent(
             // The action may have changed the screen before anything read it again.
             failedCalls.clear();
           }
-          if (decision.tool === 'click' && decision.verifyLabel) break;
+          if (
+            decision.tool === 'open_settings' ||
+            (decision.tool === 'click' && decision.verifyLabel)
+          )
+            break;
         } catch (error) {
           failed++;
           if (usesScreen) await ensureScreenAccess();

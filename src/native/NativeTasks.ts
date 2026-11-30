@@ -20,6 +20,7 @@ export interface Spec extends TurboModule {
   resume(id: string): Promise<string>;
   cancel(id: string): Promise<string>;
   findApps(name: string): Promise<string>;
+  openSettingsPage(page: string, grant: string | null): Promise<string>;
   startUi(
     app: string,
     grant: string | null,

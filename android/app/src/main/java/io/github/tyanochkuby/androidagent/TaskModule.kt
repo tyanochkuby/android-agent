@@ -1,6 +1,7 @@
 package io.github.tyanochkuby.androidagent
 
 import android.app.ActivityOptions
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -306,6 +307,28 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   }
 
   private var uiSession: UiSession? = null
+
+  override fun openSettingsPage(page: String, grant: String?, promise: Promise) = respond(promise) {
+    val action = when (page) {
+      "security" -> Settings.ACTION_SECURITY_SETTINGS
+      "about" -> Settings.ACTION_DEVICE_INFO_SETTINGS
+      else -> error("Unknown Settings page.")
+    }
+    val intent = Intent(action)
+    val system = context.packageManager.resolveActivity(intent, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
+      ?.activityInfo ?: error("Android could not find this Settings page.")
+    intent.component = ComponentName(system.packageName, system.name)
+    check(screenAccessActive(grant)) { "Screen access for this request ended." }
+    val source = grant?.let { ScreenGrants.active(it)?.source }
+    if (source != null) {
+      val observer = checkNotNull(WindowObserver.connected) { "Enable Android Agent in Accessibility settings." }
+      observer.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } else {
+      val activity = checkNotNull(MainActivity.foregroundSession?.activity) { "Open Android Agent first." }
+      activity.startActivity(intent)
+    }
+    "issued"
+  }
 
   override fun findApps(name: String, promise: Promise) = respond(promise) {
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
