@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   AppState,
+  BackHandler,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -8,18 +10,19 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { appLabels, tasks } from './src/tasks';
-import type { Task } from './src/tasks';
+import { appLabels, phaseLabels, stepLabel, tasks } from './src/tasks';
+import type { AppTarget, Task, TaskRequest } from './src/tasks';
 import { contextBudget, fallbackContextTokens, runAgent } from './src/agent';
 import { agentTools } from './src/agentTools';
 import { chatgpt } from './src/chatgpt';
 import type { Account, Connection } from './src/chatgpt';
-import { companion } from './src/companion';
+import { companion, companionAvailable } from './src/companion';
 import { conversation } from './src/conversation';
 import type { Outcome, Turn } from './src/conversation';
 import {
@@ -35,10 +38,13 @@ import NativeTasks from './src/native/NativeTasks';
 import type { Settings } from './src/settings';
 
 const historyPage = 20;
+const pairingCodeLength = 32;
+const promptLimit = 2_000;
 
 export default function App() {
   const screenSharingSupported =
     Platform.OS === 'android' && Number(Platform.Version) >= 34;
+  const [view, setView] = useState<'chat' | 'settings'>('chat');
   const [task, setTask] = useState<Task | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(prompts.busy);
@@ -46,25 +52,36 @@ export default function App() {
   const [config, setConfig] = useState<Settings>(emptySettings);
   const { pairingCode, session, shareHistory } = config;
   const connected = session !== undefined;
+  const direct = session?.chatgpt;
   const [account, setAccount] = useState<Account | null>(null);
   const [speechModel, setSpeechModel] = useState<string | null>(null);
   const [speechError, setSpeechError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [screenSharing, setScreenSharing] = useState(false);
+  // Whether the accessibility service other-app actions need is on; null until read.
+  const [appControl, setAppControl] = useState<boolean | null>(null);
+  const [toolMode, setToolMode] = useState(false);
   const [answer, setAnswer] = useState('');
   const [history, setHistory] = useState<Turn[]>([]);
   const [olderPage, setOlderPage] = useState<boolean | null>(null);
   const earlier = olderPage ?? history.length >= historyPage;
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [showCode, setShowCode] = useState(false);
+  const [focused, setFocused] = useState<'prompt' | 'code' | null>(null);
   const revision = useRef(0);
   const historyRead = useRef(0);
-  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const lastScrolledTurn = useRef<string | undefined>(undefined);
+  const list = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  // Keeps the scroll position when earlier messages load above the current ones.
+  const holdScroll = useRef(false);
   const states = Object.values(task?.states ?? {});
   const running = states.some(
     ({ phase }) => phase === 'QUEUED' || phase === 'RUNNING',
   );
   const paused = states.some(({ phase }) => phase === 'PAUSED');
+  const settled = states.every(({ phase }) =>
+    ['SUCCEEDED', 'ISSUED', 'SKIPPED'].includes(phase),
+  );
   const busy = loading || pending || running || paused;
 
   function updateTask(snapshot: Task | null) {
@@ -122,6 +139,12 @@ export default function App() {
       }
     }
     const refreshSignIn = () => refreshAccount().catch(() => {});
+    // Read again on return, since the user may have just changed it in Android settings.
+    const refreshAppControl = () =>
+      tasks.isAppControlOn().then(
+        on => active && setAppControl(on),
+        () => active && setAppControl(null),
+      );
     NativeTasks.speechModelStatus()
       .then(saved => active && setSpeechModel(saved))
       .catch(() => {});
@@ -134,14 +157,15 @@ export default function App() {
       .then(saved => active && setConfig(saved))
       .catch(() => {});
     refreshSignIn();
+    refreshAppControl();
     const appState = AppState.addEventListener('change', state => {
-      if (state === 'active') refreshSignIn();
+      if (state !== 'active') return;
+      refreshSignIn();
+      refreshAppControl();
     });
     loadHistory().catch(
-      () => active && setAnswer('Could not load the conversation.'),
+      () => active && setStatus('Could not load the conversation.'),
     );
-    if (!prompts.busy && prompts.unsaved)
-      setAnswer(unsavedText(prompts.unsaved.outcome));
     // Typed and voice prompts share one runtime, so either can finish while this screen is open.
     const unsubscribe = prompts.subscribe(() => {
       if (!active) return;
@@ -153,7 +177,6 @@ export default function App() {
         .read()
         .then(snapshot => active && updateTask(snapshot))
         .catch(() => {});
-      if (prompts.unsaved) setAnswer(unsavedText(prompts.unsaved.outcome));
     });
     return () => {
       active = false;
@@ -162,6 +185,18 @@ export default function App() {
       unsubscribeSettings();
     };
   }, []);
+
+  useEffect(() => {
+    if (view !== 'settings') return;
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        showChat();
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [view]);
 
   useEffect(() => {
     let active = true;
@@ -209,7 +244,6 @@ export default function App() {
   // While connected, sharing history, idle and in the foreground, compaction may run as background
   // model work. Any change here or a new submission stops it.
   const sessionId = session?.id;
-  const direct = session?.chatgpt;
   const contextWindow = session?.contextWindow ?? null;
   useEffect(() => {
     if (!sessionId || !shareHistory || pending) return;
@@ -251,7 +285,7 @@ export default function App() {
     if (prompts.busy) return;
     revision.current++;
     setStatus('');
-    return exclusive(operation)?.then(
+    exclusive(operation)?.then(
       snapshot => {
         if (snapshot) updateTask(snapshot);
       },
@@ -264,16 +298,22 @@ export default function App() {
     );
   }
 
-  function connect(signIn: boolean) {
+  // Checks the companion first and starts its ChatGPT sign-in only when it isn't signed in yet.
+  function connectCompanion() {
     return handle(async () => {
       compactor.report(undefined);
-      const code = pairingCode.trim();
+      setAnswer('');
       const scope = config.scope?.owner.startsWith('chatgpt:')
         ? config.scope
         : undefined;
       await settings.save({ pairingCode, shareHistory: false, scope });
-      const bridge = companion(code);
-      const connection = await (signIn ? bridge.signIn() : bridge.check());
+      const bridge = companion(pairingCode.trim());
+      const checked = await bridge.check();
+      const connection =
+        checked.ready || checked.signingIn || checked.error
+          ? checked
+          : await bridge.signIn();
+      if (connection.error) throw new Error(connection.error);
       if (connection.ready && connection.sessionId) {
         await settings.save({
           pairingCode,
@@ -286,18 +326,15 @@ export default function App() {
         });
       }
       setAnswer(
-        connection.error ??
-          (connection.ready
-            ? connection.sessionId
-              ? connection.contextWindow
-                ? ''
-                : `The companion did not report the model's context window. Saved conversation is budgeted for ${fallbackContextTokens.toLocaleString(
-                    'en-US',
-                  )} tokens.`
-              : 'Restart the companion with the current build.'
-            : connection.signingIn
-            ? 'Finish sign-in on the companion computer, then check the connection.'
-            : 'Sign in with ChatGPT on the companion computer.'),
+        connection.ready
+          ? connection.sessionId
+            ? connection.contextWindow
+              ? ''
+              : unknownWindow('The companion')
+            : 'The companion on your computer is out of date. Update and restart it, then tap Connect again.'
+          : connection.signingIn
+          ? 'Finish signing in to ChatGPT in the browser on your computer, then tap Connect again.'
+          : 'Sign-in did not start. Check the companion on your computer, then tap Connect again.',
       );
     });
   }
@@ -340,13 +377,7 @@ export default function App() {
           chatgpt: true,
         },
       });
-      if (!connection.contextWindow) {
-        setAnswer(
-          `ChatGPT did not report the model's context window. Saved conversation is budgeted for ${fallbackContextTokens.toLocaleString(
-            'en-US',
-          )} tokens.`,
-        );
-      }
+      if (!connection.contextWindow) setAnswer(unknownWindow('ChatGPT'));
     });
   }
 
@@ -366,10 +397,25 @@ export default function App() {
     });
   }
 
-  const [toolMode, setToolMode] = useState(false);
+  function disconnect() {
+    compactor.stop();
+    compactor.report(undefined);
+    setAnswer('');
+    return handle(() => settings.disconnect());
+  }
 
-  function askAgent() {
-    const message = prompt.trim();
+  function toggleScreenSharing() {
+    // Turning it off also works mid-request and ends any open app session.
+    NativeTasks.setScreenSharing(!screenSharing).then(
+      () => setScreenSharing(!screenSharing),
+      () => setStatus('Could not change Use other apps.'),
+    );
+  }
+
+  // Sends `text`, or the composer's message when no text is given. A failed reply puts the
+  // message back in the composer.
+  function askAgent(text = prompt) {
+    const message = text.trim();
     Keyboard.dismiss();
     setAnswer('');
     setPrompt('');
@@ -389,12 +435,12 @@ export default function App() {
             setPrompt(message);
             return tasks.read();
           }
-          const { outcome, saved } = await ask(
+          const { outcome } = await ask(
             message,
             grant ? { grant } : false,
             turn => agentTools(turn, grant),
           );
-          if (!saved) setAnswer(unsavedText(outcome));
+          if ('failure' in outcome) setPrompt(message);
         } finally {
           if (grant) await NativeTasks.endTypedScreenAccess(grant);
         }
@@ -406,117 +452,214 @@ export default function App() {
     });
   }
 
-  const latest = history.slice().reverse();
+  async function showEarlier() {
+    setLoadingEarlier(true);
+    holdScroll.current = true;
+    try {
+      await loadHistory(history[history.length - 1].id);
+    } catch {
+      setStatus('Could not load earlier messages.');
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }
 
-  return (
-    <SafeAreaProvider>
-      <StatusBar barStyle="light-content" />
-      <SafeAreaView style={styles.screen}>
-        <KeyboardAvoidingView behavior="padding" style={styles.screen}>
-          <ScrollView
-            ref={scroll}
-            contentContainerStyle={styles.content}
-            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-            onContentSizeChange={() => {
-              const newest = history[0]?.id;
-              if (lastScrolledTurn.current === newest) return;
-              lastScrolledTurn.current = newest;
-              scroll.current?.scrollToEnd();
-            }}
-          >
-            <Text style={styles.brand}>Android Agent</Text>
-            {speechModel !== null && speechModel !== 'ready' && (
-              <View style={styles.panel}>
-                <Text style={styles.description}>
-                  Download 487 MB once to use voice recognition offline. Setup
-                  needs 1.2 GB of free space.
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  style={styles.secondary}
-                  disabled={speechModel === 'downloading'}
-                  onPress={downloadSpeechModel}
-                >
-                  <Text style={styles.label}>
-                    {speechModel === 'downloading'
-                      ? 'Downloading and verifying offline speech…'
-                      : 'Download offline speech'}
+  // Connection messages belong to Settings; the chat starts without them.
+  function showChat() {
+    setAnswer('');
+    setView('chat');
+  }
+
+  const linkedToTurn = history.some(turn =>
+    turn.tasks.some(linked => linked.request.id === task?.request.id),
+  );
+  const unlinkedTask = task && !linkedToTurn && !settled;
+  const turns = [...history].reverse();
+  const canSend = connected && !busy && !!prompt.trim();
+  const unsaved = prompts.unsaved;
+  const connectionText = !connected
+    ? 'Not connected'
+    : `${direct ? 'ChatGPT' : 'Companion'} · Memory ${
+        shareHistory ? 'on' : 'off'
+      }`;
+  const waitHint = loading
+    ? 'Checking for a running task…'
+    : paused
+    ? 'A task needs you. Continue or cancel it above.'
+    : running
+    ? 'A task is still running.'
+    : null;
+  const feedback = (
+    <>
+      {!!status && (
+        <Text accessibilityLiveRegion="polite" style={styles.error}>
+          {status}
+        </Text>
+      )}
+      {!!answer && (
+        <Text accessibilityLiveRegion="polite" style={styles.status}>
+          {answer}
+        </Text>
+      )}
+    </>
+  );
+  const signInButton = signingIn ? (
+    <Button
+      label="Cancel sign-in"
+      variant="secondary"
+      onPress={() => chatgpt.cancelSignIn().catch(() => {})}
+    />
+  ) : (
+    <Button
+      label={
+        account?.signedIn ? 'Continue with ChatGPT' : 'Sign in with ChatGPT'
+      }
+      disabled={busy}
+      onPress={signInWithChatGPT}
+    />
+  );
+  // Continue and cancel controls for the latest task, shown on the card that owns it.
+  const taskControls = task && (paused || running) && !task.cancelled && (
+    <View style={styles.row}>
+      {paused && (
+        <SmallButton
+          label="Continue task"
+          primary
+          disabled={pending}
+          onPress={() => handle(() => tasks.resume(task.request.id))}
+        />
+      )}
+      <SmallButton
+        label="Cancel remaining steps"
+        disabled={pending}
+        onPress={() => handle(() => tasks.cancel(task.request.id))}
+      />
+    </View>
+  );
+
+  if (view === 'settings')
+    return (
+      <Screen>
+        <View style={styles.header}>
+          <IconButton icon="←" label="Back to chat" onPress={showChat} />
+          <Text accessibilityRole="header" style={styles.title}>
+            Settings
+          </Text>
+        </View>
+        <ScrollView
+          contentContainerStyle={styles.settings}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.panel}>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>
+              ChatGPT
+            </Text>
+            {connected ? (
+              <>
+                <View style={styles.row}>
+                  <View style={styles.connectedDot} />
+                  <Text style={[styles.label, styles.grow]}>
+                    {direct
+                      ? `Signed in as ${
+                          account?.email ?? 'your ChatGPT account'
+                        }.`
+                      : 'Connected through the companion.'}
                   </Text>
-                </Pressable>
-                {speechError !== '' && (
-                  <Text style={styles.description}>{speechError}</Text>
-                )}
-              </View>
-            )}
-            <View style={styles.panel}>
-              {!connected && (
-                <>
-                  <Text style={styles.description}>
-                    {account
-                      ? `${
-                          account.signedIn ? 'Signed in' : 'Sign in again'
-                        } as ${account.email ?? 'your ChatGPT account'}.`
-                      : 'Sign in with ChatGPT to use your plan on this phone.'}
-                  </Text>
-                  {signingIn ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => chatgpt.cancelSignIn().catch(() => {})}
-                      style={styles.secondary}
-                    >
-                      <Text style={styles.label}>Cancel sign-in</Text>
-                    </Pressable>
-                  ) : (
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={busy}
-                      onPress={() => {
-                        signInWithChatGPT();
-                      }}
-                      style={styles.button}
-                    >
-                      <Text style={styles.buttonText}>
-                        {account?.signedIn
-                          ? 'Continue with ChatGPT'
-                          : 'Sign in with ChatGPT'}
-                      </Text>
-                    </Pressable>
-                  )}
-                </>
-              )}
-              {account?.signedIn && (connected ? direct : !signingIn) && (
-                <>
-                  {connected && (
-                    <Text style={styles.description}>
-                      Signed in as {account.email ?? 'your ChatGPT account'}.
-                    </Text>
-                  )}
-                  <Pressable
-                    accessibilityRole="button"
+                </View>
+                <Toggle
+                  label="Memory"
+                  hint={
+                    shareHistory
+                      ? 'Replies use the whole saved conversation until this connection ends.'
+                      : `Off: replies remember turns ${
+                          direct ? 'on this ChatGPT account' : 'in this session'
+                        }, typed or spoken. Earlier turns stay on this phone.`
+                  }
+                  checked={shareHistory}
+                  disabled={busy}
+                  onPress={() =>
+                    settings
+                      .save({ ...config, shareHistory: !shareHistory })
+                      .catch(() => {})
+                  }
+                />
+                <Button
+                  label={history.length ? 'Back to chat' : 'Start chatting'}
+                  onPress={showChat}
+                />
+                {direct ? (
+                  <TextButton
+                    label="Sign out of ChatGPT"
+                    muted
                     disabled={busy}
                     onPress={signOut}
-                    style={styles.secondary}
-                  >
-                    <Text style={styles.label}>Sign out of ChatGPT</Text>
-                  </Pressable>
-                </>
-              )}
-              {(!connected || !direct) && (
-                <>
-                  {!connected && (
-                    <Text style={styles.detail}>
-                      Or pair with the companion on your computer.
-                    </Text>
-                  )}
+                  />
+                ) : (
+                  <TextButton
+                    label="Disconnect"
+                    muted
+                    disabled={busy}
+                    onPress={disconnect}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <Text style={styles.body}>
+                  {account
+                    ? `${account.signedIn ? 'Signed in' : 'Sign in again'} as ${
+                        account.email ?? 'your ChatGPT account'
+                      }.`
+                    : 'The agent uses your ChatGPT plan. Sign in once on this phone.'}
+                </Text>
+                {signInButton}
+                {account?.signedIn && !signingIn && (
+                  <TextButton
+                    label="Sign out of ChatGPT"
+                    muted
+                    disabled={busy}
+                    onPress={signOut}
+                  />
+                )}
+              </>
+            )}
+            {feedback}
+          </View>
+
+          {companionAvailable && !connected && (
+            <View style={styles.panel}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>
+                Companion
+              </Text>
+              <Text style={styles.body}>
+                Debug builds can also use the companion on your computer. Enter
+                the pairing code it shows. The first time, Connect opens ChatGPT
+                sign-in on your computer.
+              </Text>
+              <View>
+                <View style={styles.row}>
                   <TextInput
                     accessibilityLabel="Companion pairing code"
-                    placeholder="Companion pairing code"
-                    placeholderTextColor="#A4AB9B"
-                    style={styles.input}
+                    accessibilityHint={`Shown on the companion computer. ${pairingCode.length} of ${pairingCodeLength} characters.`}
+                    placeholder="Pairing code"
+                    placeholderTextColor={colors.muted}
+                    cursorColor={colors.accent}
+                    selectionColor={colors.selection}
+                    onFocus={() => setFocused('code')}
+                    onBlur={() => setFocused(null)}
+                    style={[
+                      styles.input,
+                      styles.grow,
+                      !!pairingCode && styles.code,
+                      focused === 'code' && styles.focused,
+                      busy && styles.disabled,
+                    ]}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    secureTextEntry
-                    maxLength={32}
+                    secureTextEntry={!showCode}
+                    autoComplete="off"
+                    importantForAutofill="no"
+                    maxLength={pairingCodeLength}
                     editable={!busy}
                     value={pairingCode}
                     onChangeText={value => {
@@ -525,257 +668,784 @@ export default function App() {
                       setAnswer('');
                       settings
                         .save({
-                          pairingCode: value,
+                          pairingCode: value.replace(/\s/g, ''),
                           shareHistory: false,
                           scope: config.scope,
                         })
                         .catch(() => {});
                     }}
                   />
-                </>
-              )}
-              {!connected && (
-                <View style={styles.row}>
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={busy || pairingCode.length !== 32}
-                    onPress={() => connect(true)}
-                    style={[styles.secondary, styles.grow]}
-                  >
-                    <Text style={styles.label}>Sign in on companion</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={busy || pairingCode.length !== 32}
-                    onPress={() => connect(false)}
-                    style={[styles.secondary, styles.grow]}
-                  >
-                    <Text style={styles.label}>Check connection</Text>
-                  </Pressable>
-                </View>
-              )}
-              {connected && (
-                <>
-                  <Pressable
-                    accessibilityRole="checkbox"
-                    accessibilityLabel="Share earlier conversation"
-                    accessibilityState={{
-                      checked: shareHistory,
-                      disabled: busy,
-                    }}
-                    disabled={busy}
-                    onPress={() =>
-                      settings
-                        .save({ ...config, shareHistory: !shareHistory })
-                        .catch(() => {})
+                  <TextButton
+                    label={showCode ? 'Hide' : 'Show'}
+                    accessibilityLabel={
+                      showCode ? 'Hide pairing code' : 'Show pairing code'
                     }
-                    style={[styles.secondary, shareHistory && styles.selected]}
-                  >
-                    <Text style={styles.label}>
-                      {shareHistory ? '☑' : '☐'} Share earlier conversation with
-                      this connection
-                    </Text>
-                  </Pressable>
-                  <Text style={styles.detail}>
-                    {shareHistory
-                      ? 'Replies use the whole saved conversation until this connection ends.'
-                      : `Replies remember turns ${
-                          direct ? 'on this ChatGPT account' : 'in this session'
-                        }, typed or spoken. Earlier turns stay on this phone.`}
-                  </Text>
-                </>
-              )}
-              {screenSharingSupported ? (
-                <Pressable
-                  accessibilityRole="switch"
-                  accessibilityLabel="Share screen with the agent"
-                  accessibilityState={{ checked: screenSharing }}
-                  // Turning it off also works mid-request and ends any open app session.
-                  onPress={() =>
-                    NativeTasks.setScreenSharing(!screenSharing).then(
-                      () => setScreenSharing(!screenSharing),
-                      () => setStatus('Could not change screen sharing.'),
-                    )
-                  }
-                  style={[styles.secondary, screenSharing && styles.selected]}
+                    onPress={() => setShowCode(value => !value)}
+                  />
+                </View>
+                <Text
+                  importantForAccessibility="no"
+                  style={[styles.hint, styles.counter]}
                 >
-                  <Text style={styles.label}>
-                    {screenSharing ? '☑' : '☐'} Share screen with the agent
-                  </Text>
-                </Pressable>
-              ) : null}
-              <Text style={styles.detail}>
-                {!screenSharingSupported
-                  ? 'Screen sharing needs Android 14 or later.'
-                  : screenSharing
-                  ? 'Typed and spoken prompts can open apps, act in them, and send their visible text and screenshots to the connected model. Screenshots the agent takes stay on this phone for later prompts, up to 24, and are deleted when you turn this off or sign out.'
-                  : 'Off. The agent cannot read or act in other apps.'}
-              </Text>
-            </View>
-            {earlier && (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() =>
-                  loadHistory(history[history.length - 1].id).catch(() =>
-                    setAnswer('Could not load earlier turns.'),
-                  )
-                }
-                style={styles.secondary}
-              >
-                <Text style={styles.label}>Show earlier</Text>
-              </Pressable>
-            )}
-            {latest.map(turn => (
-              <View key={turn.id} style={styles.turn}>
-                <Text selectable style={[styles.message, styles.prompt]}>
-                  {turn.prompt}
+                  {`${pairingCode.length}/${pairingCodeLength} characters`}
                 </Text>
-                <Text selectable style={styles.message}>
-                  {turn.id === prompts.unsaved?.id && turn.status === 'RUNNING'
-                    ? 'Result pending save.'
-                    : turnText(turn)}
-                </Text>
-                {turn.tasks.flatMap(linked =>
-                  linked.request.steps.map(step => (
-                    <Text
-                      key={`${linked.request.id}-${step.id}`}
-                      style={styles.detail}
-                    >
-                      {`${step.id}: ${(task?.request.id === linked.request.id
-                        ? task
-                        : linked
-                      ).states[step.id].phase.toLowerCase()}`}
-                    </Text>
-                  )),
-                )}
               </View>
-            ))}
-            {task && (
-              <View style={styles.panel}>
-                <Text accessibilityRole="header" style={styles.label}>
-                  Latest task
-                </Text>
-                {task.request.steps.map(step => {
-                  const { phase, detail, result } = task.states[step.id];
-                  return (
-                    <Text
-                      key={step.id}
-                      accessibilityLiveRegion="polite"
-                      style={styles.description}
-                    >
-                      {`${step.id}: ${phase.toLowerCase()}`}
-                      {detail && ` · ${detail}`}
-                      {result?.type === 'window' &&
-                        result.active &&
-                        (phase === 'UNKNOWN'
-                          ? ` · ${
-                              appLabels[result.app]
-                            } was active during recovery`
-                          : ` · ${appLabels[result.app]} window verified`)}
-                      {result?.type === 'matches' &&
-                        (result.apps.length === 0
-                          ? ' · No matching app'
-                          : ` · ${result.apps
-                              .map(app => appLabels[app])
-                              .join(', ')}`)}
-                    </Text>
-                  );
-                })}
-                {paused && (
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={pending}
-                    style={styles.button}
-                    onPress={() => handle(() => tasks.resume(task.request.id))}
-                  >
-                    <Text style={styles.buttonText}>Continue task</Text>
-                  </Pressable>
-                )}
-                {(running || paused) && !task.cancelled && (
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={pending}
-                    style={styles.secondary}
-                    onPress={() => handle(() => tasks.cancel(task.request.id))}
-                  >
-                    <Text style={styles.label}>Cancel remaining steps</Text>
-                  </Pressable>
-                )}
-              </View>
-            )}
-            {!!answer && (
-              <Text accessibilityLiveRegion="polite" style={styles.description}>
-                {answer}
-              </Text>
-            )}
-            {!!status && (
-              <Text accessibilityLiveRegion="polite" style={styles.description}>
-                {status}
-              </Text>
-            )}
-          </ScrollView>
-          {connected && (
-            <View style={styles.composer}>
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: toolMode }}
-                disabled={busy}
-                onPress={() => setToolMode(!toolMode)}
-              >
-                <Text style={styles.detail}>
-                  {toolMode ? 'Mode: Tool calls' : 'Mode: Chat'}
-                </Text>
-              </Pressable>
-              <View style={styles.row}>
-                <TextInput
-                  accessibilityLabel="Agent prompt"
-                  placeholder={
-                    toolMode
-                      ? '[{"tool":"observe_ui"}]'
-                      : 'What should Android do?'
-                  }
-                  placeholderTextColor="#A4AB9B"
-                  style={[styles.input, styles.grow]}
-                  multiline
-                  maxLength={2_000}
-                  editable={!busy}
-                  value={prompt}
-                  onChangeText={setPrompt}
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Run prompt"
-                  disabled={busy || !prompt.trim()}
-                  onPress={() => {
-                    askAgent();
-                  }}
-                  style={styles.button}
-                >
-                  <Text style={styles.buttonText}>Send</Text>
-                </Pressable>
-              </View>
-              {screenSharingSupported ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => handle(tasks.openAccessibilitySettings)}
-                >
-                  <Text style={styles.detail}>
-                    Screen sharing needs Android Agent window verification in
-                    Accessibility settings.
-                  </Text>
-                </Pressable>
-              ) : null}
+              <Button
+                label="Connect"
+                variant="secondary"
+                disabled={busy || pairingCode.length !== pairingCodeLength}
+                busy={pending && !signingIn}
+                onPress={connectCompanion}
+              />
             </View>
           )}
+
+          <View style={styles.panel}>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>
+              Other apps
+            </Text>
+            {screenSharingSupported ? (
+              <>
+                <Toggle
+                  label="Use other apps"
+                  hint={
+                    screenSharing
+                      ? 'Typed and spoken prompts can open apps, act in them, and send their visible text and screenshots to ChatGPT. The agent keeps up to 24 screenshots on this phone for later prompts and deletes them when you turn this off or sign out.'
+                      : 'Off. The agent can set timers but cannot read or act in other apps.'
+                  }
+                  checked={screenSharing}
+                  disabled={false}
+                  onPress={toggleScreenSharing}
+                />
+                {appControl !== null && (
+                  <View style={styles.row}>
+                    <View
+                      style={[
+                        styles.connectedDot,
+                        !appControl && styles.offlineDot,
+                      ]}
+                    />
+                    <Text style={[styles.body, styles.grow]}>
+                      {appControl
+                        ? 'Accessibility service is on.'
+                        : 'Accessibility service is off. Turn on Android Agent window verification once in Android settings.'}
+                    </Text>
+                  </View>
+                )}
+                <Button
+                  label="Open accessibility settings"
+                  variant="secondary"
+                  disabled={busy}
+                  onPress={() => handle(tasks.openAccessibilitySettings)}
+                />
+              </>
+            ) : (
+              <Text style={styles.body}>
+                Using other apps needs Android 14 or later.
+              </Text>
+            )}
+          </View>
+
+          {speechModel !== null && (
+            <View style={styles.panel}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>
+                Voice
+              </Text>
+              <Text style={styles.body}>
+                {speechModel === 'ready'
+                  ? 'Offline speech recognition is ready.'
+                  : 'Download 487 MB once to use voice recognition offline. Setup needs 1.2 GB of free space.'}
+              </Text>
+              {speechModel !== 'ready' && (
+                <Button
+                  label={
+                    speechModel === 'downloading'
+                      ? 'Downloading and verifying…'
+                      : 'Download offline speech'
+                  }
+                  variant="secondary"
+                  disabled={speechModel === 'downloading'}
+                  busy={speechModel === 'downloading'}
+                  onPress={downloadSpeechModel}
+                />
+              )}
+              {!!speechError && <Text style={styles.error}>{speechError}</Text>}
+            </View>
+          )}
+
+          {__DEV__ && (
+            <View style={styles.panel}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>
+                Developer
+              </Text>
+              <Toggle
+                label="Tool-call mode"
+                hint="Send a JSON list of tool calls instead of a message. Runs without the model or a saved turn."
+                checked={toolMode}
+                disabled={busy}
+                onPress={() => setToolMode(value => !value)}
+              />
+            </View>
+          )}
+        </ScrollView>
+      </Screen>
+    );
+
+  return (
+    <Screen>
+      <View style={styles.header}>
+        <View style={styles.grow}>
+          <Text accessibilityRole="header" style={styles.title}>
+            Android Agent
+          </Text>
+          <View style={styles.row}>
+            <View
+              style={[styles.connectedDot, !connected && styles.offlineDot]}
+            />
+            <Text style={styles.hint}>
+              {toolMode ? `${connectionText} · Tool calls` : connectionText}
+            </Text>
+          </View>
+        </View>
+        <TextButton
+          label="Settings"
+          muted
+          onPress={() => {
+            setAnswer('');
+            setView('settings');
+          }}
+        />
+      </View>
+
+      <ScrollView
+        ref={list}
+        style={styles.grow}
+        contentContainerStyle={[
+          styles.messages,
+          turns.length === 0 && styles.emptyMessages,
+        ]}
+        keyboardShouldPersistTaps="handled"
+        onContentSizeChange={() => {
+          if (holdScroll.current) holdScroll.current = false;
+          else list.current?.scrollToEnd({ animated: false });
+        }}
+      >
+        {earlier && turns.length > 0 && (
+          <View style={styles.center}>
+            <TextButton
+              label={loadingEarlier ? 'Loading…' : 'Show earlier'}
+              accessibilityLabel="Show earlier"
+              disabled={loadingEarlier}
+              busy={loadingEarlier}
+              onPress={showEarlier}
+            />
+          </View>
+        )}
+        {turns.length === 0 && !loading && (
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>
+              {connected ? 'How can I help?' : 'Sign in to get started'}
+            </Text>
+            <Text style={[styles.body, styles.centerText]}>
+              {connected
+                ? 'I can set timers, and open and use other apps when you allow it.'
+                : 'I use your ChatGPT plan to answer, set timers, and open and use other apps when you allow it.'}
+            </Text>
+            {connected ? (
+              <View style={styles.suggestions}>
+                {suggestions.map(suggestion => (
+                  <Pressable
+                    key={suggestion}
+                    accessibilityRole="button"
+                    accessibilityHint="Sends this message."
+                    android_ripple={ripple}
+                    disabled={busy}
+                    onPress={() => askAgent(suggestion)}
+                    style={styles.suggestion}
+                  >
+                    <Text style={styles.suggestionText}>{suggestion}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : (
+              <View style={styles.stretch}>{signInButton}</View>
+            )}
+          </View>
+        )}
+        {turns.map(turn => (
+          <View key={turn.id} style={styles.exchange}>
+            <View
+              accessible
+              accessibilityLabel={`You: ${turn.prompt}`}
+              style={styles.userBubble}
+            >
+              <Text selectable style={styles.userText}>
+                {turn.prompt}
+              </Text>
+            </View>
+            <Reply
+              turn={turn}
+              pendingSave={
+                unsaved?.id === turn.id ? unsaved.outcome : undefined
+              }
+              live={turn === history[0]}
+            />
+            {turn === history[0] &&
+              turn.status === 'FAILED' &&
+              connected &&
+              prompt === turn.prompt && (
+                <Text accessibilityLiveRegion="polite" style={styles.hint}>
+                  Your message is back in the box below.
+                </Text>
+              )}
+            {turn.tasks.map(linked => {
+              const latest = task?.request.id === linked.request.id;
+              return (
+                <TaskCard
+                  key={linked.request.id}
+                  live={turn === history[0] && turn.status === 'RUNNING'}
+                  task={latest && task ? task : linked}
+                >
+                  {latest && taskControls}
+                </TaskCard>
+              );
+            })}
+          </View>
+        ))}
+        {unlinkedTask && (
+          <View style={styles.card}>
+            <Text accessibilityRole="header" style={styles.label}>
+              {paused
+                ? 'Task needs you'
+                : running
+                ? 'Task in progress'
+                : "Last task didn't finish"}
+            </Text>
+            <TaskSteps task={task} live />
+            {taskControls}
+          </View>
+        )}
+      </ScrollView>
+
+      <View style={styles.dock}>
+        {waitHint && <Text style={styles.hint}>{waitHint}</Text>}
+        {feedback}
+        {connected ? (
+          <View
+            style={[
+              styles.composer,
+              focused === 'prompt' &&
+                !(screenSharing && appControl === false) &&
+                styles.focused,
+            ]}
+          >
+            {screenSharing && appControl === false && (
+              <View style={styles.notice}>
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[styles.warning, styles.grow]}
+                >
+                  The accessibility service is off, so other apps won't work.
+                </Text>
+                <TextButton
+                  label="Turn on"
+                  accessibilityLabel="Open accessibility settings"
+                  disabled={busy}
+                  onPress={() => handle(tasks.openAccessibilitySettings)}
+                />
+              </View>
+            )}
+            <TextInput
+              accessibilityLabel="Agent prompt"
+              placeholder={
+                toolMode ? '[{"tool":"observe_ui"}]' : 'Ask the agent'
+              }
+              placeholderTextColor={colors.muted}
+              cursorColor={colors.accent}
+              selectionColor={colors.selection}
+              onFocus={() => setFocused('prompt')}
+              onBlur={() => setFocused(null)}
+              style={[styles.promptInput, pending && styles.disabled]}
+              multiline
+              maxLength={promptLimit}
+              editable={!pending}
+              value={prompt}
+              onChangeText={value => {
+                setPrompt(value);
+                setStatus('');
+              }}
+            />
+            <View style={styles.composerRow}>
+              {screenSharingSupported && (
+                <Chip
+                  label="Use other apps"
+                  hint={
+                    screenSharing
+                      ? 'On until you turn it off. ChatGPT sees the text and screenshots of apps the agent opens.'
+                      : 'Lets the agent open, read and act in other apps.'
+                  }
+                  checked={screenSharing}
+                  warn={appControl === false}
+                  onPress={toggleScreenSharing}
+                />
+              )}
+              <View style={styles.grow} />
+              {prompt.length > promptLimit * 0.9 && (
+                <Text style={styles.hint}>
+                  {`${prompt.length}/${promptLimit}`}
+                </Text>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Send"
+                accessibilityState={{ disabled: !canSend, busy: pending }}
+                android_ripple={primaryRipple}
+                disabled={!canSend}
+                onPress={() => askAgent()}
+                style={[styles.send, !canSend && styles.sendDisabled]}
+              >
+                {pending ? (
+                  <ActivityIndicator color={colors.onAccent} />
+                ) : (
+                  <Text
+                    allowFontScaling={false}
+                    style={[
+                      styles.sendIcon,
+                      !canSend && styles.sendIconDisabled,
+                    ]}
+                  >
+                    ↑
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          turns.length > 0 && (
+            <View style={styles.connectBar}>
+              <Text style={[styles.body, styles.grow]}>
+                Sign in to keep chatting.
+              </Text>
+              {signingIn ? (
+                <SmallButton
+                  label="Cancel sign-in"
+                  onPress={() => chatgpt.cancelSignIn().catch(() => {})}
+                />
+              ) : (
+                <SmallButton
+                  label={
+                    account?.signedIn
+                      ? 'Continue with ChatGPT'
+                      : 'Sign in with ChatGPT'
+                  }
+                  primary
+                  disabled={busy}
+                  onPress={signInWithChatGPT}
+                />
+              )}
+            </View>
+          )
+        )}
+      </View>
+    </Screen>
+  );
+}
+
+function unknownWindow(source: string) {
+  return `${source} did not report the model's context window. Saved conversation is budgeted for ${fallbackContextTokens.toLocaleString(
+    'en-US',
+  )} tokens.`;
+}
+
+const suggestions = [
+  'Set a timer for 10 minutes',
+  'What can you do on this phone?',
+];
+
+// Safe-area, status bar and keyboard handling shared by both views.
+function Screen({ children }: { children: React.ReactNode }) {
+  return (
+    <SafeAreaProvider>
+      <StatusBar barStyle="light-content" />
+      <SafeAreaView style={styles.screen}>
+        <KeyboardAvoidingView behavior="padding" style={styles.column}>
+          {children}
         </KeyboardAvoidingView>
       </SafeAreaView>
     </SafeAreaProvider>
   );
 }
 
-function unsavedText(outcome: Outcome) {
-  const text = 'reply' in outcome ? outcome.reply : outcome.failure;
-  return `${text}\n\nCould not save this result. It will be saved again with your next prompt.`;
+const ripple = { color: '#FFFFFF22' };
+const primaryRipple = { color: '#19220F33' };
+
+function Button({
+  label,
+  onPress,
+  disabled = false,
+  busy = false,
+  variant = 'primary',
+}: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  busy?: boolean;
+  variant?: 'primary' | 'secondary';
+}) {
+  const primary = variant === 'primary';
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled, busy }}
+      android_ripple={primary ? primaryRipple : ripple}
+      disabled={disabled}
+      onPress={onPress}
+      style={[
+        styles.button,
+        primary ? styles.primary : styles.secondary,
+        disabled &&
+          !busy &&
+          (primary ? styles.primaryDisabled : styles.disabled),
+      ]}
+    >
+      {busy && (
+        <ActivityIndicator color={primary ? colors.onAccent : colors.text} />
+      )}
+      <Text
+        style={[
+          styles.buttonText,
+          primary &&
+            (disabled && !busy ? styles.disabledLabel : styles.onAccent),
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function TextButton({
+  label,
+  accessibilityLabel = label,
+  onPress,
+  disabled = false,
+  busy = false,
+  muted = false,
+}: {
+  label: string;
+  accessibilityLabel?: string;
+  muted?: boolean;
+  onPress: () => void;
+  disabled?: boolean;
+  busy?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled, busy }}
+      android_ripple={ripple}
+      disabled={disabled}
+      onPress={onPress}
+      style={[styles.textButton, disabled && !busy && styles.disabled]}
+    >
+      <Text style={[styles.link, muted && styles.mutedLink]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+// A glyph button for the header; `label` is what screen readers announce.
+function IconButton({
+  icon,
+  label,
+  onPress,
+}: {
+  icon: string;
+  label: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      android_ripple={{ ...ripple, borderless: true, radius: 24 }}
+      onPress={onPress}
+      style={styles.textButton}
+    >
+      <Text allowFontScaling={false} style={styles.icon}>
+        {icon}
+      </Text>
+    </Pressable>
+  );
+}
+
+// A compact button for cards and bars, where a full-width button would dominate.
+function SmallButton({
+  label,
+  onPress,
+  primary = false,
+  disabled = false,
+}: {
+  label: string;
+  onPress: () => void;
+  primary?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      android_ripple={primary ? primaryRipple : ripple}
+      disabled={disabled}
+      onPress={onPress}
+      style={[
+        styles.small,
+        primary ? styles.primary : styles.secondary,
+        disabled && (primary ? styles.primaryDisabled : styles.disabled),
+      ]}
+    >
+      <Text style={[styles.smallText, primary && styles.onAccent]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+// An on/off pill in the composer for a setting that shapes what the next message can do.
+function Chip({
+  label,
+  hint,
+  checked,
+  warn = false,
+  onPress,
+}: {
+  label: string;
+  hint: string;
+  checked: boolean;
+  warn?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={{ checked }}
+      android_ripple={ripple}
+      hitSlop={4}
+      onPress={onPress}
+      style={[styles.chip, checked && (warn ? styles.chipWarn : styles.chipOn)]}
+    >
+      <View
+        style={[
+          styles.chipBox,
+          checked && (warn ? styles.chipBoxWarn : styles.chipBoxOn),
+        ]}
+      >
+        {checked && (
+          <Text allowFontScaling={false} style={styles.chipCheck}>
+            ✓
+          </Text>
+        )}
+      </View>
+      <Text
+        style={[
+          styles.chipText,
+          checked && (warn ? styles.chipTextWarn : styles.chipTextOn),
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+// A settings row that takes effect immediately, drawn as an Android switch.
+function Toggle({
+  label,
+  hint,
+  checked,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={{ checked, disabled }}
+      android_ripple={ripple}
+      disabled={disabled}
+      onPress={onPress}
+      style={styles.toggle}
+    >
+      <View style={styles.grow}>
+        <Text style={[styles.label, disabled && styles.disabled]}>{label}</Text>
+        {hint && (
+          <Text style={[styles.hint, disabled && styles.disabled]}>{hint}</Text>
+        )}
+      </View>
+      <Switch
+        importantForAccessibility="no-hide-descendants"
+        pointerEvents="none"
+        value={checked}
+        disabled={disabled}
+        trackColor={{ false: colors.control, true: colors.accent }}
+        thumbColor={checked ? colors.text : colors.body}
+      />
+    </Pressable>
+  );
+}
+
+// Shows a turn's reply; `pendingSave`, an outcome not yet saved, replaces the running placeholder.
+function Reply({
+  turn,
+  pendingSave,
+  live,
+}: {
+  turn: Turn;
+  pendingSave?: Outcome;
+  live: boolean;
+}) {
+  const waiting = turn.status === 'RUNNING' && !pendingSave;
+  const elapsed = useElapsed(waiting);
+  const failed =
+    (pendingSave && 'failure' in pendingSave) ||
+    turn.status === 'FAILED' ||
+    turn.status === 'INTERRUPTED';
+  const text = !pendingSave
+    ? waiting && elapsed >= 5
+      ? `Working… ${elapsed}s`
+      : turnText(turn)
+    : 'reply' in pendingSave
+    ? pendingSave.reply
+    : pendingSave.failure;
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${failed ? "Agent, didn't finish" : 'Agent'}: ${
+        waiting ? turnText(turn) : text
+      }${pendingSave ? `. ${notSaved}` : ''}`}
+      accessibilityLiveRegion={live ? 'polite' : 'none'}
+      style={styles.agentMessage}
+    >
+      {failed && <Text style={styles.stopped}>Didn't finish</Text>}
+      <View style={styles.row}>
+        {waiting && <ActivityIndicator size="small" color={colors.accent} />}
+        <Text
+          selectable
+          style={[styles.agentText, styles.grow, failed && styles.failedText]}
+        >
+          {text}
+        </Text>
+      </View>
+      {pendingSave && <Text style={styles.hint}>{notSaved}</Text>}
+    </View>
+  );
+}
+
+const notSaved =
+  'Could not save this result. It will be saved again with your next prompt.';
+
+// Shows the phone actions an agent reply took, as a card under that reply.
+// `children` holds the controls for the latest task, so they sit on the card they act on.
+function TaskCard({
+  task,
+  live,
+  children,
+}: {
+  task: Task;
+  live: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardTitle}>On this phone</Text>
+      <TaskSteps task={task} live={live} />
+      {children}
+    </View>
+  );
+}
+
+// Seconds since `active` became true, so a long wait without streaming doesn't look frozen.
+function useElapsed(active: boolean) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    setSeconds(0);
+    if (!active) return;
+    const started = Date.now();
+    const timer = setInterval(
+      () => setSeconds(Math.floor((Date.now() - started) / 1000)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [active]);
+  return seconds;
+}
+
+// Lists a task's steps in words; `live` announces phase changes to screen readers.
+function TaskSteps({ task, live = false }: { task: Task; live?: boolean }) {
+  return (
+    <View style={styles.steps}>
+      {task.request.steps.map((step, index) => {
+        const { phase, detail, result } = task.states[step.id];
+        const evidence =
+          result?.type === 'window' && result.active
+            ? phase === 'UNKNOWN'
+              ? `${appLabels[result.app]} was open when the app restarted`
+              : `${appLabels[result.app]} is open`
+            : result?.type === 'matches'
+            ? result.apps.length === 0
+              ? 'No matching app'
+              : searchedFor(step.action, result.apps)
+            : null;
+        return (
+          <View key={step.id} style={styles.step}>
+            <View style={styles.dotLine}>
+              <View style={[styles.stepDot, phaseDots[phase]]} />
+            </View>
+            <View
+              accessible
+              accessibilityLiveRegion={
+                live && index === task.request.steps.length - 1
+                  ? 'polite'
+                  : 'none'
+              }
+              style={styles.grow}
+            >
+              <Text style={styles.body}>
+                {`${stepLabel(task.request, step.id)} · ${phaseLabels[phase]}`}
+              </Text>
+              {(detail || evidence) && (
+                <Text style={styles.hint}>
+                  {[detail, evidence].filter(Boolean).join(' · ')}
+                </Text>
+              )}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+// Names the matched apps unless they only repeat the search query.
+function searchedFor(
+  action: TaskRequest['steps'][number]['action'] | undefined,
+  apps: AppTarget[],
+) {
+  const names = apps.map(app => appLabels[app]).join(', ');
+  return action?.type === 'apps.search' && action.query === names
+    ? null
+    : names;
 }
 
 function turnText({ status, reply, detail }: Turn) {
@@ -791,76 +1461,286 @@ function turnText({ status, reply, detail }: Turn) {
   }
 }
 
+const colors = {
+  screen: '#151613',
+  panel: '#22251E',
+  border: '#3B4133',
+  control: '#67725E',
+  text: '#FBFAF4',
+  body: '#C5C9BD',
+  muted: '#A4AB9B',
+  accent: '#C9F37B',
+  onAccent: '#19220F',
+  warning: '#F2C94C',
+  error: '#FF9B85',
+  selection: '#C9F37B33',
+  bubble: '#343A2B',
+};
+
+// Filled dots mark settled phases; hollow dots mark work waiting, underway, or sent without confirmation (amber).
+const phaseDots = StyleSheet.create({
+  QUEUED: { borderColor: colors.muted },
+  RUNNING: { borderColor: colors.accent },
+  PAUSED: { backgroundColor: colors.warning, borderColor: colors.warning },
+  SUCCEEDED: { backgroundColor: colors.accent, borderColor: colors.accent },
+  ISSUED: { borderColor: colors.warning },
+  FAILED: { backgroundColor: colors.error, borderColor: colors.error },
+  UNKNOWN: { backgroundColor: colors.warning, borderColor: colors.warning },
+  SKIPPED: { borderColor: colors.control },
+});
+
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#151613' },
-  content: {
+  screen: { flex: 1, backgroundColor: colors.screen },
+  column: {
+    flex: 1,
     width: '100%',
-    maxWidth: 560,
+    maxWidth: 640,
     alignSelf: 'center',
-    padding: 20,
-    gap: 16,
   },
-  brand: { color: '#C9F37B', fontSize: 16, fontWeight: '600' },
-  description: { color: '#C5C9BD', fontSize: 15, lineHeight: 22 },
-  detail: { color: '#A4AB9B', fontSize: 13, lineHeight: 18 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderColor: colors.border,
+  },
+  title: { color: colors.text, fontSize: 20, fontWeight: '700' },
+  sectionTitle: { color: colors.text, fontSize: 20, fontWeight: '700' },
+  body: { color: colors.body, fontSize: 16, lineHeight: 24 },
+  hint: { color: colors.muted, fontSize: 14, lineHeight: 20 },
+  counter: { marginTop: 4 },
+  label: {
+    color: colors.text,
+    fontSize: 16,
+    lineHeight: 24,
+    fontWeight: '600',
+  },
+  link: { color: colors.accent, fontSize: 16, fontWeight: '700' },
+  mutedLink: { color: colors.body },
+  status: { color: colors.body, fontSize: 14, lineHeight: 20 },
+  error: { color: colors.error, fontSize: 14, lineHeight: 20 },
+  failedText: { color: colors.body },
+  grow: { flex: 1 },
+  stretch: { alignSelf: 'stretch' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  center: { alignItems: 'center' },
+  centerText: { textAlign: 'center' },
+  settings: { padding: 16, gap: 16, paddingBottom: 32 },
   panel: {
-    backgroundColor: '#22251E',
-    borderColor: '#3B4133',
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
     borderWidth: 1,
     borderRadius: 20,
-    padding: 16,
-    gap: 12,
+    padding: 18,
+    gap: 14,
   },
-  turn: { gap: 8 },
-  message: {
-    color: '#FBFAF4',
-    fontSize: 16,
-    lineHeight: 23,
-    backgroundColor: '#22251E',
-    borderRadius: 16,
+  connectedDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.accent,
+  },
+  offlineDot: { backgroundColor: colors.control },
+  messages: { paddingHorizontal: 16, paddingVertical: 16, gap: 24 },
+  emptyMessages: { flexGrow: 1, justifyContent: 'flex-end' },
+  empty: { alignItems: 'center', gap: 14, paddingHorizontal: 8 },
+  emptyTitle: {
+    color: colors.text,
+    fontSize: 24,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  suggestions: { alignSelf: 'stretch', alignItems: 'center', gap: 8 },
+  suggestion: {
+    backgroundColor: colors.panel,
+    borderRadius: 24,
+    paddingHorizontal: 18,
+    minHeight: 48,
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  suggestionText: { color: colors.text, fontSize: 15 },
+  exchange: { gap: 10 },
+  userBubble: {
+    alignSelf: 'flex-end',
+    maxWidth: '85%',
+    backgroundColor: colors.bubble,
+    borderRadius: 20,
+    borderBottomRightRadius: 6,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    alignSelf: 'flex-start',
-    maxWidth: '88%',
   },
-  prompt: { backgroundColor: '#3A472D', alignSelf: 'flex-end' },
-  composer: {
-    borderTopWidth: 1,
-    borderColor: '#3B4133',
-    padding: 12,
+  userText: { color: colors.text, fontSize: 16, lineHeight: 24 },
+  agentMessage: { gap: 4, paddingRight: 24 },
+  agentText: { color: colors.text, fontSize: 16, lineHeight: 24 },
+  stopped: { color: colors.error, fontSize: 14, fontWeight: '700' },
+  card: {
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 14,
+    gap: 10,
+  },
+  cardTitle: {
+    color: colors.muted,
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  dock: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 12,
     gap: 8,
-    width: '100%',
-    maxWidth: 560,
-    alignSelf: 'center',
   },
-  row: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  grow: { flex: 1, maxHeight: 140 },
-  secondary: {
-    borderColor: '#67725E',
+  composer: {
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 12,
-    minHeight: 48,
+    borderRadius: 24,
     paddingHorizontal: 14,
+    paddingTop: 6,
+    paddingBottom: 8,
+    gap: 4,
+  },
+  promptInput: {
+    color: colors.text,
+    fontSize: 16,
+    lineHeight: 22,
+    minHeight: 44,
+    maxHeight: 144,
     paddingVertical: 8,
-    justifyContent: 'center',
+    textAlignVertical: 'top',
   },
-  input: {
-    color: '#FBFAF4',
-    borderColor: '#67725E',
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    minHeight: 48,
-  },
-  selected: { backgroundColor: '#3A472D', borderColor: '#C9F37B' },
-  label: { color: '#FBFAF4', fontSize: 15, fontWeight: '600' },
-  button: {
+  warning: { color: colors.warning, fontSize: 14, lineHeight: 20 },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  icon: { color: colors.text, fontSize: 24 },
+  composerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  send: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#C9F37B',
-    borderRadius: 14,
-    minHeight: 48,
-    paddingHorizontal: 16,
+    overflow: 'hidden',
   },
-  buttonText: { color: '#19220F', fontSize: 16, fontWeight: '700' },
+  sendDisabled: { backgroundColor: colors.border },
+  sendIconDisabled: { color: colors.muted },
+  sendIcon: { color: colors.onAccent, fontSize: 22, fontWeight: '800' },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderColor: colors.control,
+    borderWidth: 1,
+    borderRadius: 24,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    overflow: 'hidden',
+  },
+  chipOn: { backgroundColor: colors.selection, borderColor: colors.accent },
+  chipText: { color: colors.body, fontSize: 14, fontWeight: '600' },
+  chipTextOn: { color: colors.accent },
+  chipBox: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 2,
+    borderColor: colors.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipBoxOn: { backgroundColor: colors.accent, borderColor: colors.accent },
+  chipBoxWarn: { backgroundColor: colors.warning, borderColor: colors.warning },
+  chipCheck: { color: colors.onAccent, fontSize: 12, fontWeight: '800' },
+  chipWarn: { borderColor: colors.warning },
+  chipTextWarn: { color: colors.warning },
+  connectBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 20,
+    paddingLeft: 16,
+    padding: 8,
+  },
+  focused: { borderColor: colors.accent },
+  code: { fontFamily: 'monospace' },
+  input: {
+    color: colors.text,
+    fontSize: 16,
+    borderColor: colors.control,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    minHeight: 48,
+  },
+  toggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 48,
+    paddingVertical: 4,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  steps: { gap: 6 },
+  step: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  dotLine: { height: 24, justifyContent: 'center' },
+  stepDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
+  },
+  button: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    borderRadius: 24,
+    minHeight: 52,
+    padding: 12,
+    overflow: 'hidden',
+  },
+  small: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 24,
+    minHeight: 48,
+    paddingHorizontal: 18,
+    overflow: 'hidden',
+  },
+  smallText: { color: colors.text, fontSize: 14, fontWeight: '700' },
+  primary: { backgroundColor: colors.accent },
+  secondary: { borderColor: colors.control, borderWidth: 1 },
+  textButton: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    minHeight: 48,
+    minWidth: 48,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  buttonText: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '700',
+    flexShrink: 1,
+    textAlign: 'center',
+  },
+  onAccent: { color: colors.onAccent },
+  disabled: { opacity: 0.4 },
+  primaryDisabled: { backgroundColor: colors.border },
+  disabledLabel: { color: colors.muted },
 });

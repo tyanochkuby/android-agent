@@ -31,7 +31,7 @@ If the app loads but Fast Refresh disconnects on the emulator, run `adb reverse 
 
 ## Prompt runner
 
-Tap **Sign in with ChatGPT**, sign in in the browser and allow ChatGPT plan usage, then return to Android Agent. The app uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) flow and streams replies from the public [Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) on the first model in the account's eligible catalog. The credentials stay on the phone, encrypted with an Android Keystore key. **Sign out of ChatGPT** removes them and revokes the sign-in. Later sign-ins must use the same ChatGPT account.
+Tap **Sign in with ChatGPT** in the chat or in **Settings**, sign in in the browser and allow ChatGPT plan usage, then return to Android Agent. The app uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) flow and streams replies from the public [Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) on the first model in the account's eligible catalog. The credentials stay on the phone, encrypted with an Android Keystore key. **Sign out of ChatGPT** in **Settings** removes them and revokes the sign-in. Later sign-ins must use the same ChatGPT account.
 
 ### Companion
 
@@ -57,16 +57,16 @@ adb reverse tcp:8765 tcp:8765
 
 Add `--sign-in` after the DevKit path to open the ChatGPT sign-in page at startup if there is no saved session with plan usage enabled.
 
-In Android Agent, enter the pairing code the companion printed and tap **Check connection**. If sign-in is needed, tap **Sign in on companion**, approve plan usage in the browser, then check the connection again. After a companion restart on macOS, enter the new pairing code and check the connection to use the saved session.
+Debug builds only: in **Settings** › **Companion**, enter the pairing code the companion printed and tap **Connect**. If the companion isn't signed in yet, Connect starts sign-in: approve plan usage in the browser, then tap **Connect** again. After a companion restart on macOS, enter the new pairing code and tap **Connect** to use the saved session. Release builds don't show the companion and sign in on the phone.
 
 ### Try it
 
 1. Try `Set a timer for 2 minutes and 17 seconds` and check the countdown in Clock. The app can only confirm that it sent the intent.
-2. For Maps, enable **Android Agent window verification** in **Accessibility settings** first. Back in Android Agent, enter `In Google Maps, open directions to Warsaw Central Station and stop at the route preview` after turning on **Share screen with the agent**. Keep Maps in the foreground while the agent works, then return to Android Agent for its reply. The UI session expires after one minute.
+2. For Maps, enable **Android Agent window verification** through **Open accessibility settings** in **Settings** first. Back in the chat, turn on **Use other apps** and send `In Google Maps, open directions to Warsaw Central Station and stop at the route preview`. Keep Maps in the foreground while the agent works, then return to Android Agent for its reply. The UI session expires after one minute.
 
 Each model reply is an ordered list of tool calls, and the results go back to the model for the next step. A prompt gets at most one timer dispatch, because a failed call can leave the dispatch outcome unknown, and one foreground UI session. Clock works without screen sharing.
 
-Screen sharing requires Android 14 or later and is off by default. **Share screen with the agent** in the connection panel turns it on for every later typed and spoken prompt, with no further question per prompt, until you turn it off. While it is on, the agent can open installed apps, send their visible labels and controls to the connected model, and click or type into a control that matches uniquely on the current screen. Visible labels can contain personal information. Only the latest observation of each app stays in the model context. With the setting off, the screen tools stay advertised and return a setup error.
+Screen sharing requires Android 14 or later and is off by default. **Use other apps**, in the chat's message box or in **Settings**, turns it on for every later typed and spoken prompt, with no further question per prompt, until you turn it off. While it is on, the agent can open installed apps, send their visible labels and controls to the connected model, and click or type into a control that matches uniquely on the current screen. Visible labels can contain personal information. Only the latest observation of each app stays in the model context. With the setting off, the screen tools stay advertised and return a setup error.
 
 On Android 14 and later, `get_screen` also takes a screenshot of the app the agent is working in, but only when the model asks for one during a prompt. Screenshots of secure windows are refused. Taken screenshots stay in app-private storage for later prompts, up to 24, scoped to the signed-in account; `list_screenshots` and `read_screenshot` reach them by ID. Turning the setting off or signing out deletes them. Direct ChatGPT sign-in sends the image to the model. The companion connection is text-only and gets the visible text instead.
 
@@ -93,10 +93,10 @@ To build a debug APK that runs without Metro, add `-PbundleJs`. It is signed wit
 
 Use a sideloaded debug build on a stock Pixel 9 with Clock and Google Maps installed and Android Agent signed in with ChatGPT. An API 36 Google APIs emulator with those apps can exercise the same flow.
 
-1. Send `Set a timer for 1 minute`. Open Clock to confirm the countdown and dismiss the test timer. In Android Agent, the saved step reads `issued`. [Android timer intent reference](https://developer.android.com/reference/android/provider/AlarmClock#ACTION_SET_TIMER)
+1. Send `Set a timer for 1 minute`. Open Clock to confirm the countdown and dismiss the test timer. In Android Agent, the step under the reply reads **Sent, not confirmed**. [Android timer intent reference](https://developer.android.com/reference/android/provider/AlarmClock#ACTION_SET_TIMER)
 2. Tap the Accessibility settings note under the composer, enable **Android Agent window verification**, and return to Android Agent. Android may require allowing restricted settings for the sideloaded app before it can enable the service.
-3. Turn on **Share screen with the agent** and send `Open Google Maps`. Once Maps is visible, give the observation a moment to complete, then return to Android Agent. The open step should report **Google Maps window verified**.
-4. Force-stop and reopen Android Agent. The latest task should still be visible. A recorded `issued` or verified action should retain that status without another launch.
+3. Turn on **Use other apps** and send `Open Google Maps`. Once Maps is visible, give the observation a moment to complete, then return to Android Agent. The open step should read **Done** with **Google Maps is open**.
+4. Force-stop and reopen Android Agent. The latest task should still be visible. A step that reads **Sent, not confirmed** or **Done** should retain that status without another launch.
 5. Choose Android Agent as the default digital assistant, open another app and invoke the assistant. Ask a short question. The blue working dot should turn into a reply card without bringing Android Agent forward, and the turn should appear in Android Agent's history.
 
 ## Android integration tests

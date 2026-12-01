@@ -47,6 +47,8 @@ export interface Spec extends TurboModule {
   captureUi(): Promise<string | null>;
   listScreenshots(grant: string | null): Promise<string>;
   openAccessibilitySettings(): Promise<void>;
+  // Whether Android Agent's accessibility service is connected, which other-app actions need.
+  isAppControlOn(): Promise<boolean>;
   readSettings(): Promise<string | null>;
   saveSettings(settings: string): Promise<void>;
   speechModelStatus(): Promise<string | null>;
