@@ -39,6 +39,7 @@ type Decision =
       match: Selector;
       nextPackage?: string;
       verifyLabel?: string;
+      verifyPackage?: string;
     }
   | { tool: 'scroll_forward'; match?: Selector }
   | { tool: 'scroll_backward'; match?: Selector }
@@ -69,7 +70,7 @@ Use {"tool":"open_settings","page":"security"} for Security & privacy or page:"a
 {"tool":"set_text","match":{"resourceId":"query"},"text":"example"}
 {"tool":"submit_text","match":{"resourceId":"query"},"text":"example"}
 Use nextPackage:"sharesheet" when clicking Share to follow Android’s chooser. Inside it, use nextPackage with the chosen app’s package. This follows the handoff in place.
-For a named Android Settings page, add "verifyLabel":"Page title" to click, using its exact title. Wait for the result. landing_verified confirms the page opened. landing_unverified means the click was issued but the destination could not be verified and is outside the UI session. If you get issued, observe the current page.
+To verify a page opened, add "verifyLabel":"Page title" to click. The current app is expected unless you set verifyPackage to a system app package. For Wallpaper & style use "verifyPackage":"wallpaper". Wait for landing_verified. If you get issued, observe the current page.
 Match one control by exact label, description, or resourceId. Editable labels show hints. Use editable:false to distinguish buttons from fields. Use {"focused":true} for an unlabeled focused editor. Keyboard submit needs canSubmit on the focused editor and its exact text. Otherwise click a visible Search button. Observe the outcome after dispatch. Change the action or screen before retrying a failure.`;
 
 const protocol = `Return a JSON array of one to eight tool calls. Calls run in order.
@@ -164,6 +165,7 @@ const screenshotId = /^s-\d{8}-\d{6}-[a-z0-9]{6}$/;
 
 // Reading the screen between failed attempts does not reset the failure count.
 const maxFailures = 6;
+const workflowDurationMs = 180_000;
 const maxApps = 4;
 const omitted = 'Earlier observation omitted.';
 
@@ -250,19 +252,31 @@ function parseDecision(value: unknown): Decision {
     case 'click': {
       const nextPackage = value.nextPackage;
       const verifyLabel = value.verifyLabel;
+      const verifyPackage = value.verifyPackage;
       if (nextPackage === undefined) {
-        if (verifyLabel === undefined)
+        if (verifyLabel === undefined && verifyPackage === undefined)
           return { tool, match: parseSelector(match) };
         if (
           typeof verifyLabel === 'string' &&
           verifyLabel.trim() &&
-          verifyLabel.length <= 200
+          verifyLabel.length <= 200 &&
+          (verifyPackage === undefined ||
+            (typeof verifyPackage === 'string' &&
+              /^(wallpaper|android|[A-Za-z]\w*(\.[A-Za-z]\w*)+)$/.test(
+                verifyPackage,
+              )))
         )
-          return { tool, match: parseSelector(match), verifyLabel };
+          return {
+            tool,
+            match: parseSelector(match),
+            verifyLabel,
+            verifyPackage,
+          };
         break;
       }
       if (
         verifyLabel === undefined &&
+        verifyPackage === undefined &&
         typeof nextPackage === 'string' &&
         /^(sharesheet|android|[A-Za-z]\w*(\.[A-Za-z]\w*)+)$/.test(nextPackage)
       )
@@ -367,6 +381,14 @@ export async function runAgent(
   const shareScreen = screen !== false;
   const source = typeof screen === 'object' ? screen.source : undefined;
   const grant = typeof screen === 'object' ? screen.grant : undefined;
+  const deadline = Date.now() + workflowDurationMs;
+  function checkDeadline() {
+    if (Date.now() >= deadline) {
+      throw new Error(
+        'The agent ran out of time. Check the device for any actions already taken.',
+      );
+    }
+  }
   // The source note follows the prompt, so earlier messages stay a reusable prefix.
   const input: Message[] = [
     ...history,
@@ -586,16 +608,18 @@ export async function runAgent(
           );
         const verifyLabel =
           decision.tool === 'click' ? decision.verifyLabel : undefined;
+        const verifyPackage =
+          decision.tool === 'click' ? decision.verifyPackage : undefined;
         const status =
           destination || verifyLabel
             ? await tools.actUi(
                 snapshot.id,
                 index,
                 witness,
-                null,
+                verifyLabel ?? null,
                 destination
                   ? `handoff:${destination}`
-                  : `verify_landing:${verifyLabel}`,
+                  : `verify_landing:${verifyPackage ?? ''}`,
               )
             : action === 'focus' ||
               action === 'submit_text' ||
@@ -623,6 +647,7 @@ export async function runAgent(
 
   try {
     for (let turn = 0; ; turn++) {
+      checkDeadline();
       for (const { message, results, screenshot } of toolMessages) {
         message.content = JSON.stringify({ toolResults: results });
         if (screenshot) message.screenshot = screenshot;
@@ -672,6 +697,7 @@ export async function runAgent(
       };
       for (const decision of decisions) {
         if (decision.tool === 'finish') return decision.message;
+        checkDeadline();
         const call = JSON.stringify(decision);
         if (failedCalls.get(call) === screenKey()) {
           failed++;

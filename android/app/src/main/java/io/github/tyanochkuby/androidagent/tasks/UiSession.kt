@@ -61,6 +61,7 @@ internal class UiSession(
   private var expectedHandoff: String? = null
   private var chooserClasses = emptySet<String>()
   private var chooserWindowId: Int? = null
+  private var boundWindowId: Int? = null
   private var checkingLanding = false
   private var windowId: Int? = null
   @Volatile private var stopped = false
@@ -73,6 +74,7 @@ internal class UiSession(
     expectedHandoff = null
     chooserClasses = emptySet()
     chooserWindowId = null
+    boundWindowId = null
     checkingLanding = false
     stopped = true
     snapshot = null
@@ -185,8 +187,13 @@ internal class UiSession(
       return "stale"
     }
     val destination = action?.takeIf { it.startsWith("handoff:") }?.substringAfter(':')
-    val landingLabel = action?.takeIf { it.startsWith("verify_landing:") }?.substringAfter(':')
-    require(landingLabel == null || (text == null && landingLabel.isNotBlank() && landingLabel.length <= 200))
+    val landingPackage = action?.takeIf { it.startsWith("verify_landing:") }
+      ?.substringAfter(':')?.ifEmpty { targetPackage }
+    val landingLabel = landingPackage?.let {
+      require(boundWindowId == null) { "Use an explicit destination to leave the Android Sharesheet." }
+      require(text != null && text.isNotBlank() && text.length <= 200)
+      text
+    }
     if (destination != null) {
       require(destination != targetPackage && destination != observer.packageName)
     }
@@ -240,7 +247,7 @@ internal class UiSession(
           action.takeIf { destination != null || landingLabel != null } -> Unit
           else -> error("Unsupported UI action.")
         }
-        if (text == null) {
+        if (text == null || landingLabel != null) {
           check(expected.clickable) { "This element does not support click." }
           if (landingLabel != null && containsHeading(root, targetPackage, landingLabel, intArrayOf(400), 0)) {
             windowWithHeading = root.windowId
@@ -279,6 +286,7 @@ internal class UiSession(
               if (verified && hasAccess() && handoffWindow(destination) == window) {
                 targetPackage = destination
                 windowId = window
+                boundWindowId = window.takeIf { chooserClasses.isNotEmpty() }
                 expectedHandoff = null
                 return@withTimeoutOrNull true
               }
@@ -293,7 +301,8 @@ internal class UiSession(
         throw error
       }
     }
-    return if (landingLabel == null) "issued" else checkLanding(landingLabel, windowWithHeading)
+    return if (landingLabel == null || landingPackage == null) "issued"
+    else checkLanding(landingPackage, landingLabel, windowWithHeading)
   }
 
   private fun handoffWindow(destination: String): Int? =
@@ -301,7 +310,7 @@ internal class UiSession(
 
   /** Checks one expected title after a click without granting access to the destination. */
   @RequiresApi(34)
-  private suspend fun checkLanding(label: String, windowWithHeading: Int?): String {
+  private suspend fun checkLanding(expectedPackage: String, label: String, windowWithHeading: Int?): String {
     var destination: String? = null
     try {
       return withTimeoutOrNull(2_500) {
@@ -309,9 +318,9 @@ internal class UiSession(
           val active = observer.activePackage()
           if (active != null) {
             if (active != targetPackage && destination == null) destination = active
-            if (destination != null && (active != destination || !isSystemApp(active)))
+            if (destination != null && (active != expectedPackage || !isSystemApp(active)))
               return@withTimeoutOrNull "landing_unverified"
-            val window = observer.activeWindowId(active)
+            val window = observer.activeWindowId(active).takeIf { active == expectedPackage }
             if (window != null && verifyUnprotectedWindow(window) {
                 observer.activeWindowId(active).takeIf { hasAccess() }
               }) {
@@ -381,6 +390,10 @@ internal class UiSession(
       return null
     }
     return useNode(root) {
+      if (boundWindowId != null && root.windowId != boundWindowId) {
+        stop()
+        error("The Android Sharesheet window changed.")
+      }
       if (root.packageName?.toString() != targetPackage) {
         if (windowId != null || now >= launchDeadline) {
           stop()

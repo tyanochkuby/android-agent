@@ -201,8 +201,8 @@ test.each(['landing_verified', 'landing_unverified'])(
       'maps-current',
       0,
       0,
-      null,
-      'verify_landing:Search here',
+      'Search here',
+      'verify_landing:',
     );
     expect(model.mock.calls[2][1].at(-1)?.content).toContain(status);
     expect(tools.openApp).toHaveBeenCalledTimes(1);
@@ -525,6 +525,28 @@ test('stops when successful observations alternate with a failing action', async
   );
   expect(model).toHaveBeenCalledTimes(7);
   expect(tools.closeUi).toHaveBeenCalledTimes(1);
+});
+
+test('stops a stalled turn at its time budget before dispatching more tools', async () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.maps' },
+    { tool: 'observe_ui' },
+  );
+  model.mockImplementationOnce(async () => {
+    now.mockReturnValue(180_000);
+    return '[{"tool":"observe_ui"}]';
+  });
+  try {
+    await expect(runAgent('Find a place', model, tools, true)).rejects.toThrow(
+      'ran out of time',
+    );
+    expect(tools.observeUi).toHaveBeenCalledTimes(1);
+    expect(tools.closeUi).toHaveBeenCalledTimes(1);
+  } finally {
+    now.mockRestore();
+  }
 });
 
 function shot(id: string): Screenshot {

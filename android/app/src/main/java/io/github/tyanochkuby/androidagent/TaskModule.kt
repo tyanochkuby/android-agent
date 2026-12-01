@@ -438,6 +438,12 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, action: String?, promise: Promise) = respond(promise) {
     var command = action
     var chooserClasses = emptySet<String>()
+    if (action == "verify_landing:wallpaper") {
+      val activity = context.packageManager.resolveActivity(
+        Intent(Intent.ACTION_SET_WALLPAPER), android.content.pm.PackageManager.MATCH_SYSTEM_ONLY,
+      )?.activityInfo ?: error("Android's wallpaper picker is unavailable.")
+      command = "verify_landing:${activity.packageName}"
+    }
     if (action?.startsWith("handoff:") == true) {
       val destination = action.substringAfter(':')
       require(text == null && (destination == "sharesheet" || destination == "android" || destination.matches(PACKAGE_NAME)))

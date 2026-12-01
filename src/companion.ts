@@ -50,7 +50,7 @@ export function companion(
       xhr.send(body === undefined ? null : JSON.stringify(body));
     });
     if (response.status === 403)
-      throw new Error('Check the companion pairing code.');
+      throw new CompanionConnectionEnded('Check the companion pairing code.');
     const result = JSON.parse(response.responseText);
     if (response.status < 200 || response.status >= 300) {
       if (

@@ -152,6 +152,7 @@ async function checkPhotos() {
       () => control('Open Sharesheet'),
       selection => ui.click(selection, 'sharesheet'),
     );
+    await ui.waitFor(snapshot => select(snapshot, (_, index) => index === 0));
   });
 }
 
