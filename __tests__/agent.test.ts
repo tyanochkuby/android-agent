@@ -485,6 +485,26 @@ test('stops after repeated failed calls', async () => {
   expect(model).toHaveBeenCalledTimes(6);
 });
 
+test('stops when successful observations alternate with a failing action', async () => {
+  const tools = device();
+  const model = decisions({
+    tool: 'open_app',
+    packageName: 'com.example.maps',
+  });
+  model.mockResolvedValue(
+    JSON.stringify([
+      { tool: 'observe_ui' },
+      { tool: 'click', match: { label: 'Missing' } },
+    ]),
+  );
+
+  await expect(runAgent('Click Missing', model, tools, true)).rejects.toThrow(
+    'repeated failed calls',
+  );
+  expect(model).toHaveBeenCalledTimes(7);
+  expect(tools.closeUi).toHaveBeenCalledTimes(1);
+});
+
 function shot(id: string): Screenshot {
   return { id, app: 'com.example.video', capturedAt: '2026-11-27T10:00:00Z' };
 }

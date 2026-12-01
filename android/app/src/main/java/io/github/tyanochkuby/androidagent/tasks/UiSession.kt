@@ -19,7 +19,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 
@@ -258,7 +257,7 @@ internal class UiSession(
     check(accepted) { "Android did not accept the action." }
     if (destination != null) {
       try {
-        withTimeout(4_000) {
+        val handedOff = withTimeoutOrNull(4_000) {
           while (hasAccess()) {
             val window = observer.activeWindowId(destination)
             if (window != null) {
@@ -272,12 +271,13 @@ internal class UiSession(
               targetPackage = destination
               windowId = window
               expectedHandoff = null
-              return@withTimeout
+              return@withTimeoutOrNull true
             }
             delay(100)
           }
           error("The UI session ended during the handoff.")
         }
+        check(handedOff == true) { "Android did not show the expected destination." }
       } catch (error: Exception) {
         stop()
         throw error
@@ -304,7 +304,7 @@ internal class UiSession(
               val root = observer.rootInActiveWindow
               if (root != null) {
                 val found = useNode(root) {
-                  hasAccess() && root.windowId == window && containsLabel(root, active, label, intArrayOf(400), 0)
+                  hasAccess() && root.windowId == window && containsHeading(root, active, label, intArrayOf(400), 0)
                 }
                 if (found && hasAccess() && observer.activeWindowId(active) == window)
                   return@withTimeoutOrNull "landing_verified"
@@ -324,15 +324,17 @@ internal class UiSession(
   }
 
   @RequiresApi(34)
-  private fun containsLabel(node: AccessibilityNodeInfo, pkg: String, label: String, remaining: IntArray, depth: Int): Boolean {
+  private fun containsHeading(node: AccessibilityNodeInfo, pkg: String, label: String, remaining: IntArray, depth: Int, inToolbar: Boolean = false): Boolean {
     if (remaining[0]-- <= 0 || depth > 20 || node.packageName?.toString() != pkg ||
-      node.isPassword || node.isAccessibilityDataSensitive
+      node.isPassword || node.isAccessibilityDataSensitive || node.isClickable
     ) return false
-    if (node.isVisibleToUser && node.text?.toString() == label) return true
+    val toolbar = inToolbar || node.className?.endsWith(".Toolbar") == true ||
+      node.viewIdResourceName?.endsWith(":id/toolbar") == true
+    if (node.isVisibleToUser && (node.isHeading || toolbar) && node.text?.toString() == label) return true
     for (index in 0 until node.childCount) {
       if (remaining[0] <= 0) break
       val child = childAt(node, index) ?: continue
-      if (useNode(child) { containsLabel(child, pkg, label, remaining, depth + 1) }) return true
+      if (useNode(child) { containsHeading(child, pkg, label, remaining, depth + 1, toolbar) }) return true
     }
     return false
   }

@@ -155,6 +155,28 @@ async function checkPhotos() {
   });
 }
 
+async function checkHandoffTimeout() {
+  await runUiWorkflow('io.github.tyanochkuby.uifixture', async ui => {
+    const selection = await ui.waitFor(snapshot =>
+      select(
+        snapshot,
+        element => element.label === 'Sample photos',
+        'clickable',
+      ),
+    );
+    try {
+      await ui.click(selection, 'com.android.settings');
+    } catch (error) {
+      if (
+        String(error).includes('Android did not show the expected destination.')
+      )
+        return;
+      throw error;
+    }
+    throw new Error('The missing destination was accepted.');
+  });
+}
+
 async function checkLongRun() {
   const started = Date.now();
   const calls = [
@@ -209,6 +231,10 @@ export default function IntegrationApp() {
       />
       <Button title="Run long workflow" onPress={() => run(checkLongRun)} />
       <Button title="Run photo workflow" onPress={() => run(checkPhotos)} />
+      <Button
+        title="Run missing handoff"
+        onPress={() => run(checkHandoffTimeout)}
+      />
       <Button
         title="Run Maps workflow"
         onPress={() => run(openStationDirections)}

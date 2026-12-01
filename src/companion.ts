@@ -9,6 +9,11 @@ type Connection = {
   error?: string;
 };
 
+export class CompanionSessionChanged extends Error {}
+
+const sessionChanged =
+  'The companion session changed. Check the connection again.';
+
 // `onUsage` receives the input token count for each request, or undefined when unavailable.
 export function companion(
   pairingCode: string,
@@ -46,8 +51,14 @@ export function companion(
     if (response.status === 403)
       throw new Error('Check the companion pairing code.');
     const result = JSON.parse(response.responseText);
-    if (response.status < 200 || response.status >= 300)
+    if (response.status < 200 || response.status >= 300) {
+      if (
+        result.code === 'companion_session_changed' ||
+        result.error === sessionChanged
+      )
+        throw new CompanionSessionChanged(sessionChanged);
       throw new Error(result.error ?? 'The companion request failed.');
+    }
     return result as T;
   }
 

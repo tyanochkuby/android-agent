@@ -5,7 +5,7 @@ import { tasks } from './tasks';
 // Tasks submitted by these tools are linked to the conversation turn `turn`. A `grant` is the screen
 // sharing the user allowed for a voice request; without one, UI sessions need Android Agent in front.
 export const agentTools = (
-  turn: string,
+  turn: string | null,
   grant: string | null = null,
 ): AgentTools => ({
   async startTimer(seconds) {

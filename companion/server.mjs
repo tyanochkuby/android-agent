@@ -120,8 +120,11 @@ async function infer(request, signal) {
   const liveOnly = body.liveOnly === true;
   const assertSession = () => {
     if (signingIn || expectedSession !== sessionId) {
-      throw new Error(
-        'The companion session changed. Check the connection again.',
+      throw Object.assign(
+        new Error('The companion session changed. Check the connection again.'),
+        {
+          code: 'companion_session_changed',
+        },
       );
     }
   };
@@ -210,7 +213,10 @@ const server = createServer(async (request, response) => {
       reply(504, { error: 'ChatGPT did not finish within 45 seconds.' });
       return;
     }
-    reply(400, { error: error.message });
+    reply(400, {
+      error: error.message,
+      ...(error.code === 'companion_session_changed' && { code: error.code }),
+    });
   }
 });
 

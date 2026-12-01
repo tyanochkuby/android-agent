@@ -368,7 +368,7 @@ export default function App() {
               await runAgent(
                 '',
                 message,
-                agentTools(`manual-${Date.now()}`, grant),
+                agentTools(null, grant),
                 grant ? { grant } : false,
               ),
             );

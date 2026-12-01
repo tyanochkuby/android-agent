@@ -162,14 +162,16 @@ const sharingOff =
   'Screen sharing is off. Turn on Share screen with the agent in Android Agent first.';
 const screenshotId = /^s-\d{8}-\d{6}-[a-z0-9]{6}$/;
 
-// A turn stops after this many failed calls, so a stuck screen cannot spend the whole tool budget.
+// Reading the screen between failed attempts does not reset the failure count.
 const maxFailures = 6;
 const maxApps = 4;
 const omitted = 'Earlier observation omitted.';
 
 // Calls that leave the screen as it was.
 const readOnly = new Set<Decision['tool']>([
-  'start_timer',
+  'find_apps',
+  'observe_ui',
+  'get_screen',
   'list_screenshots',
   'read_screenshot',
 ]);
@@ -723,9 +725,10 @@ export async function runAgent(
         }
       }
       if (typeof model === 'string') return JSON.stringify(results, null, 2);
-      consecutiveFailures = results.some(result => !result.error)
-        ? 0
-        : consecutiveFailures + 1;
+      if (results.some(result => !result.error && !readOnly.has(result.tool))) {
+        consecutiveFailures = 0;
+      }
+      if (results.some(result => result.error)) consecutiveFailures++;
       if (consecutiveFailures >= maxFailures) {
         throw new Error(
           'The agent stopped after repeated failed calls. Check the device for any actions already taken.',

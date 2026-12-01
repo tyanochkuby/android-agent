@@ -1,7 +1,7 @@
 import { contextBudget, runAgent } from './agent';
 import type { AgentTools, Model, Screen } from './agent';
 import { chatgpt } from './chatgpt';
-import { companion } from './companion';
+import { companion, CompanionSessionChanged } from './companion';
 import { conversation } from './conversation';
 import type { Outcome } from './conversation';
 import { idleCompactor } from './idleCompaction';
@@ -165,21 +165,22 @@ export async function ask(
     // The native client refreshes credentials. Ordinary task or network failures
     // leave the saved connection and its history consent intact.
     if (
-      config.session?.chatgpt &&
-      error instanceof Error &&
-      'code' in error &&
-      [
-        'signed_out',
-        'reauth_required',
-        'unauthorized',
-        'invalid_grant',
-        'invalid_refresh_token',
-        'token_expired',
-        'refresh_token_expired',
-        'refresh_token_invalidated',
-        'refresh_token_reused',
-        'plan_usage_declined',
-      ].includes(String(error.code))
+      (!config.session?.chatgpt && error instanceof CompanionSessionChanged) ||
+      (config.session?.chatgpt &&
+        error instanceof Error &&
+        'code' in error &&
+        [
+          'signed_out',
+          'reauth_required',
+          'unauthorized',
+          'invalid_grant',
+          'invalid_refresh_token',
+          'token_expired',
+          'refresh_token_expired',
+          'refresh_token_invalidated',
+          'refresh_token_reused',
+          'plan_usage_declined',
+        ].includes(String(error.code)))
     ) {
       await settings.disconnect().catch(() => {});
     }
