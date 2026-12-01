@@ -137,7 +137,10 @@ async function infer(request, signal) {
   }
   try {
     if (!(await chatgpt.getSession()).sharing) {
-      throw new Error('Sign in with ChatGPT and allow plan usage first.');
+      throw Object.assign(
+        new Error('Sign in with ChatGPT and allow plan usage first.'),
+        { code: 'companion_plan_unavailable' },
+      );
     }
     const { slug } = await selectModel(signal);
     // A sign-in during the awaits above must not receive history sent under the old session.
@@ -215,7 +218,9 @@ const server = createServer(async (request, response) => {
     }
     reply(400, {
       error: error.message,
-      ...(error.code === 'companion_session_changed' && { code: error.code }),
+      ...(['companion_session_changed', 'companion_plan_unavailable'].includes(
+        error.code,
+      ) && { code: error.code }),
     });
   }
 });

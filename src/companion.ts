@@ -9,10 +9,11 @@ type Connection = {
   error?: string;
 };
 
-export class CompanionSessionChanged extends Error {}
+export class CompanionConnectionEnded extends Error {}
 
 const sessionChanged =
   'The companion session changed. Check the connection again.';
+const planUnavailable = 'Sign in with ChatGPT and allow plan usage first.';
 
 // `onUsage` receives the input token count for each request, or undefined when unavailable.
 export function companion(
@@ -56,7 +57,12 @@ export function companion(
         result.code === 'companion_session_changed' ||
         result.error === sessionChanged
       )
-        throw new CompanionSessionChanged(sessionChanged);
+        throw new CompanionConnectionEnded(sessionChanged);
+      if (
+        result.code === 'companion_plan_unavailable' ||
+        result.error === planUnavailable
+      )
+        throw new CompanionConnectionEnded(planUnavailable);
       throw new Error(result.error ?? 'The companion request failed.');
     }
     return result as T;

@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
 import java.io.ByteArrayOutputStream
@@ -58,6 +59,8 @@ internal class UiSession(
 
   private var snapshot: SelectionSnapshot? = null
   private var expectedHandoff: String? = null
+  private var chooserClasses = emptySet<String>()
+  private var chooserWindowId: Int? = null
   private var checkingLanding = false
   private var windowId: Int? = null
   @Volatile private var stopped = false
@@ -68,6 +71,8 @@ internal class UiSession(
 
   fun stop() {
     expectedHandoff = null
+    chooserClasses = emptySet()
+    chooserWindowId = null
     checkingLanding = false
     stopped = true
     snapshot = null
@@ -173,7 +178,7 @@ internal class UiSession(
       false
     } ?: false
 
-  suspend fun act(snapshotId: String, elementIndex: Int, witnessIndex: Int, text: String?, action: String?): String {
+  suspend fun act(snapshotId: String, elementIndex: Int, witnessIndex: Int, text: String?, action: String?, chooser: Set<String>): String {
     val previous = snapshot
     if (previous?.ui?.id != snapshotId) {
       snapshot = null
@@ -197,6 +202,7 @@ internal class UiSession(
     val witness = previous.ui.elements.getOrNull(witnessIndex)
       ?: error("This element is not in the snapshot.")
     check(witness.path.take(expected.path.size) == expected.path) { "The label must belong to the target element." }
+    var windowWithHeading: Int? = null
     val accepted = withRoot { root ->
       if (root.windowId != previous.ui.windowId ||
         atPath(root, witness.path, 0) {
@@ -236,7 +242,12 @@ internal class UiSession(
         }
         if (text == null) {
           check(expected.clickable) { "This element does not support click." }
+          if (landingLabel != null && containsHeading(root, targetPackage, landingLabel, intArrayOf(400), 0)) {
+            windowWithHeading = root.windowId
+          }
           expectedHandoff = destination
+          chooserClasses = chooser
+          chooserWindowId = null
           checkingLanding = landingLabel != null
           node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         } else {
@@ -259,13 +270,13 @@ internal class UiSession(
       try {
         val handedOff = withTimeoutOrNull(4_000) {
           while (hasAccess()) {
-            val window = observer.activeWindowId(destination)
+            val window = handoffWindow(destination)
             if (window != null) {
               check(Build.VERSION.SDK_INT >= 34)
               val verified = verifyUnprotectedWindow(window) {
-                observer.activeWindowId(destination).takeIf { hasAccess() }
+                handoffWindow(destination).takeIf { hasAccess() }
               }
-              if (verified && hasAccess() && observer.activeWindowId(destination) == window) {
+              if (verified && hasAccess() && handoffWindow(destination) == window) {
                 targetPackage = destination
                 windowId = window
                 expectedHandoff = null
@@ -282,12 +293,15 @@ internal class UiSession(
         throw error
       }
     }
-    return if (landingLabel == null) "issued" else checkLanding(landingLabel)
+    return if (landingLabel == null) "issued" else checkLanding(landingLabel, windowWithHeading)
   }
+
+  private fun handoffWindow(destination: String): Int? =
+    observer.activeWindowId(destination)?.takeIf { chooserClasses.isEmpty() || it == chooserWindowId }
 
   /** Checks one expected title after a click without granting access to the destination. */
   @RequiresApi(34)
-  private suspend fun checkLanding(label: String): String {
+  private suspend fun checkLanding(label: String, windowWithHeading: Int?): String {
     var destination: String? = null
     try {
       return withTimeoutOrNull(2_500) {
@@ -304,7 +318,9 @@ internal class UiSession(
               val root = observer.rootInActiveWindow
               if (root != null) {
                 val found = useNode(root) {
-                  hasAccess() && root.windowId == window && containsHeading(root, active, label, intArrayOf(400), 0)
+                  hasAccess() && root.windowId == window &&
+                    (active != targetPackage || window != windowWithHeading) &&
+                    containsHeading(root, active, label, intArrayOf(400), 0)
                 }
                 if (found && hasAccess() && observer.activeWindowId(active) == window)
                   return@withTimeoutOrNull "landing_verified"
@@ -345,7 +361,10 @@ internal class UiSession(
     false
   }
 
-  fun foregroundChanged(activePackage: String?) {
+  fun foregroundChanged(activePackage: String?, event: AccessibilityEvent) {
+    if (expectedHandoff != null && event.packageName?.toString() == expectedHandoff &&
+      event.className?.toString() in chooserClasses
+    ) chooserWindowId = event.windowId
     if (!checkingLanding && windowId != null && activePackage != null &&
       activePackage != targetPackage && activePackage != expectedHandoff
     ) stop()

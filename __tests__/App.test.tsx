@@ -5,7 +5,7 @@ import App from '../App';
 import NativeTasks from '../src/native/NativeTasks';
 import type { TaskRequest } from '../src/tasks';
 import * as companionModule from '../src/companion';
-import { companion, CompanionSessionChanged } from '../src/companion';
+import { companion, CompanionConnectionEnded } from '../src/companion';
 import { instructions } from '../src/agent';
 import type { Model } from '../src/agent';
 import { idleDelayMs } from '../src/idleCompaction';
@@ -758,29 +758,36 @@ test('dispatches a manual timer without a conversation turn', async () => {
   }
 });
 
-test('offers reconnection after the companion session changes', async () => {
-  await render(<App />);
-  const model = jest.fn().mockRejectedValueOnce(new Error('Network down.'));
-  const bridge = await connectCompanion(model);
-  try {
-    await ask('First request');
-    expect(JSON.parse(storedSettings!).session.id).toBe('test-session');
-    model.mockRejectedValueOnce(
-      new CompanionSessionChanged('Check the connection again.'),
-    );
-    await ask('Second request');
-    expect(JSON.parse(storedSettings!)).toMatchObject({
-      pairingCode: 'a'.repeat(32),
-      shareHistory: false,
-    });
-    expect(JSON.parse(storedSettings!).session).toBeUndefined();
-    expect(
-      screen.getByRole('button', { name: 'Check connection' }),
-    ).toBeTruthy();
-  } finally {
-    bridge.mockRestore();
-  }
-});
+test.each([
+  'Check the connection again.',
+  'Sign in with ChatGPT and allow plan usage first.',
+])(
+  'offers reconnection after a terminal companion error: %s',
+  async message => {
+    await render(<App />);
+    const model = jest.fn().mockRejectedValueOnce(new Error('Network down.'));
+    const bridge = await connectCompanion(model);
+    try {
+      await ask('First request');
+      expect(JSON.parse(storedSettings!).session.id).toBe('test-session');
+      model.mockRejectedValueOnce(new CompanionConnectionEnded(message));
+      await ask('Second request');
+      expect(JSON.parse(storedSettings!)).toMatchObject({
+        pairingCode: 'a'.repeat(32),
+        shareHistory: false,
+      });
+      expect(JSON.parse(storedSettings!).session).toBeUndefined();
+      expect(
+        screen.getByRole('button', { name: 'Check connection' }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole('button', { name: 'Sign in on companion' }),
+      ).toBeTruthy();
+    } finally {
+      bridge.mockRestore();
+    }
+  },
+);
 
 test('pages through earlier turns', async () => {
   turns = Array.from({ length: 21 }, (_, index) => ({

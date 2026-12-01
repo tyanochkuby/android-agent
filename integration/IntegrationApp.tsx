@@ -188,6 +188,11 @@ async function checkLandingInSameApp() {
         verifyLabel: 'Sample photos',
       },
       { tool: 'observe_ui' },
+      {
+        tool: 'click',
+        match: { label: 'Stay on this page' },
+        verifyLabel: 'Sample photos',
+      },
     ]),
     agentTools(null),
     true,
@@ -196,6 +201,10 @@ async function checkLandingInSameApp() {
     throw new Error(
       'The photo heading and the follow-up observation were not reported.',
     );
+  }
+  const results = JSON.parse(report);
+  if (results.at(-1)?.result?.status !== 'issued') {
+    throw new Error('An existing heading was reported as a new landing.');
   }
 }
 

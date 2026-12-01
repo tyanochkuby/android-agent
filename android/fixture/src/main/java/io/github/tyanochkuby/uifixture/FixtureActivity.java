@@ -83,6 +83,11 @@ public class FixtureActivity extends Activity {
         heading.setText("Sample photos");
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         screen.addView(heading);
+        Button stay = new Button(this);
+        stay.setText("Stay on this page");
+        stay.setAllCaps(false);
+        stay.setOnClickListener(view -> {});
+        screen.addView(stay);
         String[] labels = {"Lake", "Park", "Park copy"};
         String[] ids = {"lake", "park", "park-copy"};
         CheckBox[] tiles = new CheckBox[labels.length];

@@ -437,20 +437,22 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, action: String?, promise: Promise) = respond(promise) {
     var command = action
+    var chooserClasses = emptySet<String>()
     if (action?.startsWith("handoff:") == true) {
       val destination = action.substringAfter(':')
       require(text == null && (destination == "sharesheet" || destination == "android" || destination.matches(PACKAGE_NAME)))
       if (destination == "sharesheet") {
         val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*"), null)
-        val systemPackage = context.packageManager.resolveActivity(chooser, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
-          ?.activityInfo?.packageName ?: error("Android Sharesheet is unavailable.")
-        command = "handoff:$systemPackage"
+        val activity = context.packageManager.resolveActivity(chooser, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
+          ?.activityInfo ?: error("Android Sharesheet is unavailable.")
+        command = "handoff:${activity.packageName}"
+        chooserClasses = setOfNotNull(activity.name, activity.targetActivity)
       }
     }
     require(element in 0.0..399.0 && element % 1 == 0.0)
     require(witness in 0.0..399.0 && witness % 1 == 0.0)
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
-    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text, command)
+    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text, command, chooserClasses)
   }
 
   override fun stopUi(promise: Promise) = respond(promise) {

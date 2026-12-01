@@ -14,7 +14,7 @@ class WindowObserver : AccessibilityService() {
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     when (event?.eventType) {
-      AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> session?.foregroundChanged(activePackage())
+      AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> session?.foregroundChanged(activePackage(), event)
       AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> session?.stop()
     }
   }

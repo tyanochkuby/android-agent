@@ -1,7 +1,7 @@
 import { contextBudget, runAgent } from './agent';
 import type { AgentTools, Model, Screen } from './agent';
 import { chatgpt } from './chatgpt';
-import { companion, CompanionSessionChanged } from './companion';
+import { companion, CompanionConnectionEnded } from './companion';
 import { conversation } from './conversation';
 import type { Outcome } from './conversation';
 import { idleCompactor } from './idleCompaction';
@@ -169,7 +169,7 @@ export async function ask(
             !account?.signedIn || account.account !== config.session?.id,
           () => false,
         )
-      : error instanceof CompanionSessionChanged;
+      : error instanceof CompanionConnectionEnded;
     if (disconnected) {
       await settings.disconnect().catch(() => {});
     }
