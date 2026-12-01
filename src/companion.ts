@@ -9,6 +9,9 @@ type Connection = {
   error?: string;
 };
 
+// Only debug builds can reach the companion: it is plain HTTP on 127.0.0.1, forwarded over USB.
+export const companionAvailable = __DEV__;
+
 export class CompanionConnectionEnded extends Error {}
 
 const sessionChanged =
@@ -42,7 +45,9 @@ export function companion(
       xhr.onload = () => resolve(xhr);
       xhr.onerror = () =>
         reject(
-          new Error('Start the companion and connect it with adb reverse.'),
+          new Error(
+            "Can't reach the companion. Start it on your computer and connect the phone with adb reverse.",
+          ),
         );
       xhr.ontimeout = () => reject(new Error('The companion did not reply.'));
       xhr.onabort = () => reject(new Error('The request was cancelled.'));

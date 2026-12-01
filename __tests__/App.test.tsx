@@ -27,6 +27,7 @@ jest.mock('../src/native/NativeTasks', () => ({
     resume: jest.fn(),
     cancel: jest.fn(),
     openAccessibilitySettings: jest.fn(),
+    isAppControlOn: jest.fn(async () => true),
     waitForTask: jest.fn(),
     readConversation: jest.fn(),
     readCompletedTurns: jest.fn(),
@@ -150,11 +151,11 @@ afterEach(() => {
 test('hides screen sharing on Android 13', async () => {
   jest.spyOn(Platform, 'Version', 'get').mockReturnValue(33);
   await render(<App />);
+  expect(screen.queryByRole('switch', { name: 'Use other apps' })).toBeNull();
+  await openSettings();
+  expect(screen.queryByRole('switch', { name: 'Use other apps' })).toBeNull();
   expect(
-    screen.queryByRole('switch', { name: 'Share screen with the agent' }),
-  ).toBeNull();
-  expect(
-    screen.getByText('Screen sharing needs Android 14 or later.'),
+    screen.getByText('Using other apps needs Android 14 or later.'),
   ).toBeTruthy();
 });
 
@@ -168,23 +169,53 @@ async function connectCompanion(model: jest.Mock) {
     model,
     liveModel: jest.fn(),
   } satisfies ReturnType<typeof companion>);
+  await pair('a'.repeat(32));
+  await toggleMemory();
+  return bridge;
+}
+
+const openSettings = () =>
+  fireEvent.press(screen.getByRole('button', { name: 'Settings' }));
+
+// The header's back button comes before the one in the connection card.
+const backToChat = () =>
+  fireEvent.press(screen.getAllByRole('button', { name: 'Back to chat' })[0]);
+
+async function pair(code: string) {
+  await openSettings();
   await fireEvent.changeText(
     screen.getByLabelText('Companion pairing code'),
-    'a'.repeat(32),
+    code,
   );
-  await fireEvent.press(
-    screen.getByRole('button', { name: 'Check connection' }),
-  );
-  await fireEvent.press(
-    screen.getByRole('checkbox', { name: 'Share earlier conversation' }),
-  );
-  return bridge;
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect' }));
+  await backToChat();
+}
+
+async function toggleMemory() {
+  await openSettings();
+  await fireEvent.press(screen.getByRole('switch', { name: 'Memory' }));
+  await backToChat();
 }
 
 async function ask(prompt: string) {
   await fireEvent.changeText(screen.getByLabelText('Agent prompt'), prompt);
-  await fireEvent.press(screen.getByRole('button', { name: 'Run prompt' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Send' }));
 }
+
+test('release builds sign in on the phone and never offer the companion', async () => {
+  const release = jest.replaceProperty(
+    companionModule,
+    'companionAvailable',
+    false,
+  );
+  await render(<App />);
+  expect(
+    screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+  ).toBeTruthy();
+  await openSettings();
+  expect(screen.queryByLabelText('Companion pairing code')).toBeNull();
+  release.restore();
+});
 
 test('a paused task requires an explicit continuation', async () => {
   const request: TaskRequest = {
@@ -264,8 +295,9 @@ test('shows recovered window evidence alongside an unknown launch outcome', asyn
   );
 
   await render(<App />);
+  expect(screen.getByText("Step · Couldn't confirm")).toBeTruthy();
   expect(
-    screen.getByText('open: unknown · Google Maps was active during recovery'),
+    screen.getByText('Google Maps was open when the app restarted'),
   ).toBeTruthy();
 });
 
@@ -274,6 +306,7 @@ test('starts companion sign-in and runs a prompt once plan usage is enabled', as
   const signIn = jest.fn().mockResolvedValue({ signingIn: true });
   const check = jest
     .fn()
+    .mockResolvedValueOnce({ ready: false, signingIn: false })
     .mockResolvedValue({ ready: true, sessionId: 'test-session' });
   const model = jest
     .fn()
@@ -288,38 +321,34 @@ test('starts companion sign-in and runs a prompt once plan usage is enabled', as
   } satisfies ReturnType<typeof companion>);
   try {
     await render(<App />);
+    await openSettings();
     await fireEvent.changeText(
       screen.getByLabelText('Companion pairing code'),
       'a'.repeat(32),
     );
-    await fireEvent.press(
-      screen.getByRole('button', { name: 'Sign in on companion' }),
-    );
+    await fireEvent.press(screen.getByRole('button', { name: 'Connect' }));
     expect(
-      screen.getByText(/Finish sign-in on the companion computer/),
+      screen.getByText(/Finish signing in to ChatGPT in the browser/),
     ).toBeTruthy();
-    await fireEvent.press(
-      screen.getByRole('button', { name: 'Check connection' }),
-    );
-    await fireEvent.changeText(
-      screen.getByLabelText('Agent prompt'),
-      'What can you do?',
-    );
-    const sharing = screen.getByRole('switch', {
-      name: 'Share screen with the agent',
-    });
+    await fireEvent.press(screen.getByRole('button', { name: 'Connect' }));
+    const sharing = screen.getByRole('switch', { name: 'Use other apps' });
     expect(sharing.props.accessibilityState.checked).toBe(false);
     await fireEvent.press(sharing);
     expect(NativeTasks.setScreenSharing).toHaveBeenCalledWith(true);
     expect(
-      screen.getByRole('switch', { name: 'Share screen with the agent' }).props
+      screen.getByRole('switch', { name: 'Use other apps' }).props
         .accessibilityState.checked,
     ).toBe(true);
-    expect(screen.getByText(/screenshots to the connected model/)).toBeTruthy();
-    await fireEvent.press(screen.getByRole('button', { name: 'Run prompt' }));
+    expect(screen.getByText(/screenshots to ChatGPT/)).toBeTruthy();
+    await backToChat();
+    expect(
+      screen.getByRole('switch', { name: 'Use other apps' }).props
+        .accessibilityState.checked,
+    ).toBe(true);
+    await ask('What can you do?');
     expect(screen.getByText('Ready for Android tasks.')).toBeTruthy();
     expect(signIn).toHaveBeenCalledTimes(1);
-    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledTimes(2);
     expect(model).toHaveBeenCalledWith(
       expect.stringContaining('get_screen'),
       [{ role: 'user', content: 'What can you do?' }],
@@ -358,10 +387,8 @@ test('signs in with ChatGPT on the phone and answers on that account', async () 
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
     );
-    expect(screen.getByText('Signed in as a@b.c.')).toBeTruthy();
-    expect(screen.queryByLabelText('Companion pairing code')).toBeNull();
-    await fireEvent.changeText(screen.getByLabelText('Agent prompt'), 'Hi');
-    await fireEvent.press(screen.getByRole('button', { name: 'Run prompt' }));
+    expect(screen.getByText('ChatGPT · Memory off')).toBeTruthy();
+    await ask('Hi');
     expect(screen.getByText('Hello from ChatGPT.')).toBeTruthy();
     expect(NativeTasks.chatgptRespond).toHaveBeenCalledWith(
       'user-1',
@@ -370,16 +397,20 @@ test('signs in with ChatGPT on the phone and answers on that account', async () 
       false,
     );
 
+    await openSettings();
+    expect(screen.getByText('Signed in as a@b.c.')).toBeTruthy();
+    expect(screen.queryByLabelText('Companion pairing code')).toBeNull();
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign out of ChatGPT' }),
     );
     expect(
       screen.getByText(/Disconnect Android Agent in ChatGPT Settings/),
     ).toBeTruthy();
-    expect(screen.queryByLabelText('Agent prompt')).toBeNull();
     expect(
       screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
     ).toBeTruthy();
+    await backToChat();
+    expect(screen.queryByLabelText('Agent prompt')).toBeNull();
   } finally {
     jest.mocked(NativeTasks.chatgptStatus).mockResolvedValue(null);
   }
@@ -411,13 +442,10 @@ test('pairing again keeps history local until sharing is enabled', async () => {
   const bridge = await connectCompanion(model);
   try {
     await ask('Private history');
-    await fireEvent.changeText(
-      screen.getByLabelText('Companion pairing code'),
-      'b'.repeat(32),
-    );
-    await fireEvent.press(
-      screen.getByRole('button', { name: 'Check connection' }),
-    );
+    await openSettings();
+    await fireEvent.press(screen.getByRole('button', { name: 'Disconnect' }));
+    await backToChat();
+    await pair('b'.repeat(32));
     expect(screen.getByText('Private history')).toBeTruthy();
     await ask('New prompt');
     expect(model).toHaveBeenLastCalledWith(
@@ -485,9 +513,7 @@ describe('history without sharing', () => {
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
     );
-    await fireEvent.press(
-      screen.getByRole('checkbox', { name: 'Share earlier conversation' }),
-    );
+    await toggleMemory();
     let expire = () => {};
     jest.mocked(NativeTasks.waitForInferenceDeadline).mockImplementationOnce(
       () =>
@@ -598,10 +624,12 @@ describe('history without sharing', () => {
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
     );
+    await openSettings();
     expect(
-      screen.getByRole('checkbox', { name: 'Share earlier conversation' }).props
-        .accessibilityState.checked,
+      screen.getByRole('switch', { name: 'Memory' }).props.accessibilityState
+        .checked,
     ).toBe(false);
+    await backToChat();
     await ask('Can you see my screen?');
     await act(() => voiceTurn({ id: 'voice-1', transcript: 'And now?' }));
 
@@ -629,9 +657,7 @@ describe('history without sharing', () => {
       .mockResolvedValue('[{"tool":"finish","message":"Companion reply."}]');
     const bridge = await connectCompanion(companionModel);
     try {
-      await fireEvent.press(
-        screen.getByRole('checkbox', { name: 'Share earlier conversation' }),
-      );
+      await toggleMemory();
       await ask('Companion-only prompt');
       companionModel.mockRejectedValueOnce(
         new Error('Companion disconnected.'),
@@ -654,6 +680,7 @@ describe('history without sharing', () => {
       { role: 'user', content: 'What is my dog called?' },
     ]);
 
+    await openSettings();
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign out of ChatGPT' }),
     );
@@ -663,6 +690,7 @@ describe('history without sharing', () => {
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
     );
+    await backToChat();
     await ask('Who am I?');
     expect(respond).toHaveBeenLastCalledWith(
       'user-2',
@@ -846,7 +874,7 @@ test('records a failed turn and links tasks submitted for it', async () => {
     taskIds: ['timer-task'],
   });
   expect(screen.getAllByText('The companion did not reply.')).toHaveLength(1);
-  expect(screen.getAllByText('timer: issued').length).toBeGreaterThan(0);
+  expect(screen.getByText('1 min timer · Sent, not confirmed')).toBeTruthy();
 });
 
 test('dispatches a manual timer without a conversation turn', async () => {
@@ -856,7 +884,11 @@ test('dispatches a manual timer without a conversation turn', async () => {
   await render(<App />);
   const bridge = await connectCompanion(jest.fn());
   try {
-    await fireEvent.press(screen.getByRole('switch', { name: 'Mode: Chat' }));
+    await openSettings();
+    await fireEvent.press(
+      screen.getByRole('switch', { name: 'Tool-call mode' }),
+    );
+    await backToChat();
     await ask('[{"tool":"start_timer","seconds":60}]');
     expect(submit).toHaveBeenCalledWith(
       expect.stringContaining('"seconds":60'),
@@ -887,12 +919,9 @@ test.each([
         shareHistory: false,
       });
       expect(JSON.parse(storedSettings!).session).toBeUndefined();
-      expect(
-        screen.getByRole('button', { name: 'Check connection' }),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole('button', { name: 'Sign in on companion' }),
-      ).toBeTruthy();
+      expect(screen.getByText('Sign in to keep chatting.')).toBeTruthy();
+      await openSettings();
+      expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
     } finally {
       bridge.mockRestore();
     }
@@ -959,16 +988,8 @@ describe('idle compaction', () => {
           }),
         ),
     }));
-    await fireEvent.changeText(
-      screen.getByLabelText('Companion pairing code'),
-      'a'.repeat(32),
-    );
-    await fireEvent.press(
-      screen.getByRole('button', { name: 'Check connection' }),
-    );
-    await fireEvent.press(
-      screen.getByRole('checkbox', { name: 'Share earlier conversation' }),
-    );
+    await pair('a'.repeat(32));
+    await toggleMemory();
     return bridge;
   }
 
@@ -1037,20 +1058,15 @@ describe('idle compaction', () => {
   });
 
   test.each([
+    ['memory is turned off', toggleMemory],
     [
-      'sharing is turned off',
-      () =>
-        fireEvent.press(
-          screen.getByRole('checkbox', { name: 'Share earlier conversation' }),
-        ),
-    ],
-    [
-      'the pairing changes',
-      () =>
-        fireEvent.changeText(
-          screen.getByLabelText('Companion pairing code'),
-          'b'.repeat(32),
-        ),
+      'the companion disconnects',
+      async () => {
+        await openSettings();
+        await fireEvent.press(
+          screen.getByRole('button', { name: 'Disconnect' }),
+        );
+      },
     ],
   ])('stops and drops the result when %s', async (_, change) => {
     await render(<App />);

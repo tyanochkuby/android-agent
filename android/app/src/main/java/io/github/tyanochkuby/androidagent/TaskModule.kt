@@ -326,6 +326,10 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     taskJson.encodeToString(executor.cancel(id))
   }
 
+  override fun isAppControlOn(promise: Promise) {
+    promise.resolve(WindowObserver.connected != null)
+  }
+
   override fun openAccessibilitySettings(promise: Promise) = respond(promise) {
     val activity = checkNotNull(MainActivity.foregroundSession?.activity) { "Open Android Agent first." }
     activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))

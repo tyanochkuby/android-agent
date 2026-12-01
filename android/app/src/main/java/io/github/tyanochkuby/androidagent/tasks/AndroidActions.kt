@@ -42,7 +42,7 @@ internal class AndroidActions(private val context: Context) : TaskActions {
           if (activity == null) foregroundPause
           else {
             activity.startActivity(intent)
-            StepState(Phase.ISSUED, detail = "Sent a timer request to Clock. Check Clock for the countdown.")
+            StepState(Phase.ISSUED, detail = "Android accepted it. Open Clock to check it's running.")
           }
         }
         is Action.Open -> {
@@ -67,7 +67,7 @@ internal class AndroidActions(private val context: Context) : TaskActions {
   override suspend fun recover(task: Task, step: Step): StepState {
     return when (val action = step.action) {
       is Action.Search, is Action.Observe ->
-        StepState(Phase.PAUSED, detail = "The app stopped. Confirm to repeat this read.")
+        StepState(Phase.PAUSED, detail = "Android Agent closed before this step finished. Tap Continue task to try again.")
       is Action.Open -> {
         val app = try {
           task.resolve(action.target)
@@ -100,7 +100,7 @@ internal class AndroidActions(private val context: Context) : TaskActions {
   private suspend fun verifyOpen(app: AppTarget): StepState {
     val evidence = awaitActiveWindow(app, waitForConnection = false)
     return if (evidence != null) StepState(Phase.SUCCEEDED, evidence)
-    else StepState(Phase.ISSUED, detail = "App launch requested. The target window was not verified.")
+    else StepState(Phase.ISSUED, detail = "Android was asked to open it. Couldn't confirm it's showing.")
   }
 
   private suspend fun awaitActiveWindow(app: AppTarget, waitForConnection: Boolean): Result.Window? {
@@ -126,7 +126,7 @@ internal class AndroidActions(private val context: Context) : TaskActions {
 }
 
 internal val foregroundPause =
-  StepState(Phase.PAUSED, detail = "Return to Android Agent and confirm to continue.")
+  StepState(Phase.PAUSED, detail = "Android Agent wasn't on screen. Open it and tap Continue task.")
 
 internal val interruptedAction =
   StepState(Phase.UNKNOWN, detail = "The action may have run. Check its outcome before starting it again.")
