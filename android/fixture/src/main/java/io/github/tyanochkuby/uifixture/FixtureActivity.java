@@ -38,7 +38,11 @@ public class FixtureActivity extends Activity {
             action.setOnClickListener(view -> action.setText("Action ran"));
             screen.addView(action);
             setContentView(screen);
-            screen.postDelayed(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE), 4000);
+            if (getIntent().getBooleanExtra("deferProtection", false)) {
+                screen.postDelayed(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE), 6000);
+            } else {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
             return;
         }
 
@@ -89,6 +93,7 @@ public class FixtureActivity extends Activity {
         secure.setText("Open secure fixture");
         secure.setAllCaps(false);
         secure.setOnClickListener(view -> startActivity(new Intent()
+            .putExtra("deferProtection", true)
             .setClassName(getPackageName() + ".secure", FixtureActivity.class.getName())));
         screen.addView(secure);
         setContentView(screen);

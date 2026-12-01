@@ -259,7 +259,7 @@ async function checkProtectedHandoff(click: boolean) {
       target => ui.click(target, fixture + '.secure'),
     );
     const target = await button('Public action');
-    await inferenceDeadline(4_000).expired;
+    await inferenceDeadline(6_000).expired;
     try {
       if (click) await ui.click(target);
       else await NativeTasks.observeUi();
@@ -269,6 +269,21 @@ async function checkProtectedHandoff(click: boolean) {
       throw error;
     }
     throw new Error('The handoff still allowed access to a protected window.');
+  });
+}
+
+async function checkProtectedLaunch() {
+  await runUiWorkflow('io.github.tyanochkuby.uifixture.secure', async ui => {
+    try {
+      await ui.waitFor(snapshot =>
+        select(snapshot, element => element.label === 'Public action'),
+      );
+    } catch (error) {
+      if (String(error).includes('This window contains protected content'))
+        return;
+      throw error;
+    }
+    throw new Error('A fresh session read a protected window.');
   });
 }
 
@@ -385,6 +400,10 @@ export default function IntegrationApp() {
       <Button
         title="Run protected handoff click"
         onPress={() => run(() => checkProtectedHandoff(true))}
+      />
+      <Button
+        title="Run protected launch"
+        onPress={() => run(checkProtectedLaunch)}
       />
       <Button
         title="Run missing handoff"
