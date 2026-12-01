@@ -88,17 +88,20 @@ internal class UiSession(
       check(Build.VERSION.SDK_INT >= 34)
       if (!verifyUnprotectedWindow(activeWindow)) return null
     }
-    return withRoot { root ->
+    val observed = readSnapshot(activeWindow) ?: return null
+    snapshot = observed
+    return observed.ui
+  }
+
+  private fun readSnapshot(activeWindow: Int): SelectionSnapshot? =
+    withRoot { root ->
       if (root.windowId != activeWindow) return@withRoot null
       val elements = mutableListOf<UiElement>()
       val identities = mutableListOf<String>()
       val limits = mutableListOf<Int>()
       collect(root, emptyList(), Collected(elements, identities, limits), intArrayOf(0))
-      UiSnapshot(UUID.randomUUID().toString(), root.windowId, elements).also {
-        snapshot = SelectionSnapshot(it, identities, limits)
-      }
+      SelectionSnapshot(UiSnapshot(UUID.randomUUID().toString(), root.windowId, elements), identities, limits)
     }
-  }
 
   /**
    * Reads the target window and takes a screenshot of that window only, so overlays and other apps stay out of it.
@@ -107,28 +110,34 @@ internal class UiSession(
    */
   @RequiresApi(34)
   suspend fun capture(): UiCapture? {
-    var ui = observe() ?: return null
-    var selection = snapshot ?: return null
-    var result = screenshot(ui.windowId)
+    var window = withRoot { it.windowId } ?: return null
+    var before = readSnapshot(window) ?: return null
+    val previous = snapshot
+    var result = screenshot(window)
     if (result == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
       delay(SCREENSHOT_INTERVAL_MS)
-      ui = observe() ?: return null
-      selection = snapshot ?: return null
-      result = screenshot(ui.windowId)
+      window = withRoot { it.windowId } ?: return null
+      before = readSnapshot(window) ?: return null
+      result = screenshot(window)
     }
     val shot = when (result) {
       is AccessibilityService.ScreenshotResult -> result
-      AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> error("This app does not allow screenshots of this screen.")
+      AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> {
+        stop()
+        error("This app does not allow screenshots of this screen.")
+      }
       AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> return null
       else -> error("Android could not take the screenshot.")
     }
     try {
       // Discard a capture whose window changed or was acted on meanwhile, so the image matches the snapshot.
-      if (snapshot !== selection) return null
-      val after = observe() ?: return null
-      if (after.windowId != ui.windowId || after.elements != ui.elements || snapshot?.identities != selection.identities) return null
+      if (snapshot !== previous) return null
+      val after = readSnapshot(window) ?: return null
+      if (after.ui.elements != before.ui.elements || after.identities != before.identities) return null
       val jpeg = withContext(Dispatchers.Default) { encode(shot) }
-      return UiCapture(targetPackage, after, jpeg)
+      if (!hasAccess() || snapshot !== previous || observer.activeWindowId(targetPackage) != window) return null
+      snapshot = after
+      return UiCapture(targetPackage, after.ui, jpeg)
     } finally {
       shot.hardwareBuffer.close()
     }
@@ -178,6 +187,7 @@ internal class UiSession(
             result.hardwareBuffer.close()
             return@withTimeoutOrNull currentWindow() == windowId
           }
+          AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR,
           AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT,
           AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> delay(SCREENSHOT_INTERVAL_MS)
           AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> {

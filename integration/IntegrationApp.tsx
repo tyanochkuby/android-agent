@@ -113,7 +113,21 @@ async function checkFixture(submitWithKeyboard: boolean) {
     await actOn(leave, selection =>
       ui.click(selection, 'com.android.settings'),
     );
-    await ui.waitFor(snapshot => select(snapshot, (_, index) => index === 0));
+    const saved = await NativeTasks.readSettings();
+    await NativeTasks.saveSettings(
+      JSON.stringify({ session: { id: 'integration-capture' } }),
+    );
+    try {
+      const capture = await agentTools(null).captureUi();
+      if (
+        capture?.screenshot.app !== 'com.android.settings' ||
+        !capture.snapshot.elements.length
+      ) {
+        throw new Error('The capture did not contain the handoff destination.');
+      }
+    } finally {
+      await NativeTasks.saveSettings(saved ?? '{}');
+    }
   });
 }
 
