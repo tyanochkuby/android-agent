@@ -104,7 +104,7 @@ The **Nightly Android integration** workflow runs on `main` at 02:23 UTC and can
 To run it locally, start a disposable API 36 emulator, stop any Metro server on port 8081, and put `adb` on your path. Use the emulator's ABI in the Gradle command.
 
 ```sh
-(cd android && ./gradlew :app:assembleDebug :fixture:assembleDebug -PintegrationFixture -PreactNativeArchitectures=arm64-v8a)
+(cd android && ./gradlew :app:assembleDebug :fixture:assembleDebug :fixture:assembleSecureTarget -PintegrationFixture -PreactNativeArchitectures=arm64-v8a)
 bash integration/run.sh
 ```
 

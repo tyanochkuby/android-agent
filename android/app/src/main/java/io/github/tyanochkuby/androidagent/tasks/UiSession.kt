@@ -62,7 +62,7 @@ internal class UiSession(
   private var chooserClasses = emptySet<String>()
   private var chooserWindowId: Int? = null
   private var boundWindowId: Int? = null
-  private var verifiedHandoffWindow: Int? = null
+  private var followedHandoff = false
   private var checkingLanding = false
   private var windowId: Int? = null
   @Volatile private var stopped = false
@@ -76,7 +76,7 @@ internal class UiSession(
     chooserClasses = emptySet()
     chooserWindowId = null
     boundWindowId = null
-    verifiedHandoffWindow = null
+    followedHandoff = false
     checkingLanding = false
     stopped = true
     snapshot = null
@@ -84,10 +84,9 @@ internal class UiSession(
 
   suspend fun observe(): UiSnapshot? {
     val activeWindow = withRoot { it.windowId } ?: return null
-    if (verifiedHandoffWindow != null && verifiedHandoffWindow != activeWindow) {
+    if (followedHandoff) {
       check(Build.VERSION.SDK_INT >= 34)
       if (!verifyUnprotectedWindow(activeWindow)) return null
-      verifiedHandoffWindow = activeWindow
     }
     return withRoot { root ->
       if (root.windowId != activeWindow) return@withRoot null
@@ -208,7 +207,7 @@ internal class UiSession(
     if (destination != null) {
       require(destination != targetPackage && destination != observer.packageName)
     }
-    if (action != null) {
+    if (action != null || followedHandoff) {
       if (withRoot { it.windowId } != previous.ui.windowId) return "stale"
       check(Build.VERSION.SDK_INT >= 34) { "Checking this window for protected content needs Android 14." }
       if (!verifyUnprotectedWindow(previous.ui.windowId)) return "stale"
@@ -297,7 +296,7 @@ internal class UiSession(
               if (verified && hasAccess() && handoffWindow(destination) == window) {
                 targetPackage = destination
                 windowId = window
-                verifiedHandoffWindow = window
+                followedHandoff = true
                 boundWindowId = window.takeIf { chooserClasses.isNotEmpty() }
                 expectedHandoff = null
                 return@withTimeoutOrNull true

@@ -60,6 +60,7 @@ def main():
     previous = {key: adb("shell", "settings", "get", "secure", key).strip() for key in keys}
     try:
         adb("shell", "am", "force-stop", FIXTURE)
+        adb("shell", "am", "force-stop", FIXTURE + ".secure")
         adb("shell", "am", "force-stop", APP)
         settings(keys[0], "null")
         adb("shell", "am", "start", "-n", f"{APP}/.MainActivity")

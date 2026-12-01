@@ -14,7 +14,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 
 public class PhotoProvider extends ContentProvider {
-    static final String AUTHORITY = "io.github.tyanochkuby.uifixture.photos";
     static final int[] COLORS = {Color.BLUE, Color.GREEN, 0xff008800};
 
     @Override public boolean onCreate() { return true; }

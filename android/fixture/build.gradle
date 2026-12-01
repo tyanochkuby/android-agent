@@ -7,4 +7,10 @@ android {
         minSdk 24
         targetSdk 32
     }
+    buildTypes {
+        secureTarget {
+            initWith debug
+            applicationIdSuffix '.secure'
+        }
+    }
 }

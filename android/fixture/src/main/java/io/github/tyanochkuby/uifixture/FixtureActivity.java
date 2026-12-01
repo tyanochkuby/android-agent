@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -30,6 +31,16 @@ public class FixtureActivity extends Activity {
         super.onCreate(state);
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
+        if (getPackageName().endsWith(".secure")) {
+            Button action = new Button(this);
+            action.setText("Public action");
+            action.setAllCaps(false);
+            action.setOnClickListener(view -> action.setText("Action ran"));
+            screen.addView(action);
+            setContentView(screen);
+            screen.postDelayed(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE), 4000);
+            return;
+        }
 
         EditText query = new EditText(this);
         query.setSingleLine();
@@ -74,6 +85,12 @@ public class FixtureActivity extends Activity {
         photos.setAllCaps(false);
         photos.setOnClickListener(view -> showPhotos(screen));
         screen.addView(photos);
+        Button secure = new Button(this);
+        secure.setText("Open secure fixture");
+        secure.setAllCaps(false);
+        secure.setOnClickListener(view -> startActivity(new Intent()
+            .setClassName(getPackageName() + ".secure", FixtureActivity.class.getName())));
+        screen.addView(secure);
         setContentView(screen);
     }
 
@@ -110,7 +127,7 @@ public class FixtureActivity extends Activity {
             ArrayList<String> names = new ArrayList<>();
             for (int i = 0; i < tiles.length; i++) {
                 if (tiles[i].isChecked()) {
-                    images.add(Uri.parse("content://" + PhotoProvider.AUTHORITY + "/" + ids[i]));
+                    images.add(Uri.parse("content://" + getPackageName() + ".photos/" + ids[i]));
                     names.add(labels[i]);
                 }
             }
