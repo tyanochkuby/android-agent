@@ -81,8 +81,9 @@ internal class UiSession(
   }
 
   suspend fun observe(): UiSnapshot? {
+    check(Build.VERSION.SDK_INT >= 34) { "Screen sharing needs Android 14 or later." }
     val activeWindow = withRoot { it.windowId } ?: return null
-    if (Build.VERSION.SDK_INT >= 34 && !verifyUnprotectedWindow(activeWindow)) return null
+    if (!verifyUnprotectedWindow(activeWindow)) return null
     val observed = readSnapshot(activeWindow) ?: return null
     snapshot = observed
     return observed.ui
@@ -196,6 +197,7 @@ internal class UiSession(
     } ?: false
 
   suspend fun act(snapshotId: String, elementIndex: Int, witnessIndex: Int, text: String?, action: String?, chooser: Set<String>): String {
+    check(Build.VERSION.SDK_INT >= 34) { "Screen sharing needs Android 14 or later." }
     check(boundWindowId == null) { "Select the recipient yourself in the Android Sharesheet." }
     val previous = snapshot
     if (previous?.ui?.id != snapshotId) {
@@ -212,12 +214,9 @@ internal class UiSession(
     if (destination != null) {
       require(destination != targetPackage && destination != observer.packageName)
     }
-    if (action != null || Build.VERSION.SDK_INT >= 34) {
-      if (withRoot { it.windowId } != previous.ui.windowId) return "stale"
-      check(Build.VERSION.SDK_INT >= 34) { "Checking this window for protected content needs Android 14." }
-      if (!verifyUnprotectedWindow(previous.ui.windowId)) return "stale"
-      if (snapshot !== previous) return "stale"
-    }
+    if (withRoot { it.windowId } != previous.ui.windowId) return "stale"
+    if (!verifyUnprotectedWindow(previous.ui.windowId)) return "stale"
+    if (snapshot !== previous) return "stale"
     snapshot = null
     val expected = previous.ui.elements.getOrNull(elementIndex)
       ?: error("This element is not in the snapshot.")
@@ -294,7 +293,6 @@ internal class UiSession(
           while (hasAccess()) {
             val window = handoffWindow(destination)
             if (window != null) {
-              check(Build.VERSION.SDK_INT >= 34)
               val verified = verifyUnprotectedWindow(window) {
                 handoffWindow(destination).takeIf { hasAccess() }
               }

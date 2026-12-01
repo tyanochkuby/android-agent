@@ -3,6 +3,7 @@ import {
   AppState,
   Keyboard,
   KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -36,6 +37,8 @@ import type { Settings } from './src/settings';
 const historyPage = 20;
 
 export default function App() {
+  const screenSharingSupported =
+    Platform.OS === 'android' && Number(Platform.Version) >= 34;
   const [task, setTask] = useState<Task | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(prompts.busy);
@@ -582,25 +585,29 @@ export default function App() {
                   </Text>
                 </>
               )}
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityLabel="Share screen with the agent"
-                accessibilityState={{ checked: screenSharing }}
-                // Turning it off also works mid-request and ends any open app session.
-                onPress={() =>
-                  NativeTasks.setScreenSharing(!screenSharing).then(
-                    () => setScreenSharing(!screenSharing),
-                    () => setStatus('Could not change screen sharing.'),
-                  )
-                }
-                style={[styles.secondary, screenSharing && styles.selected]}
-              >
-                <Text style={styles.label}>
-                  {screenSharing ? '☑' : '☐'} Share screen with the agent
-                </Text>
-              </Pressable>
+              {screenSharingSupported ? (
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityLabel="Share screen with the agent"
+                  accessibilityState={{ checked: screenSharing }}
+                  // Turning it off also works mid-request and ends any open app session.
+                  onPress={() =>
+                    NativeTasks.setScreenSharing(!screenSharing).then(
+                      () => setScreenSharing(!screenSharing),
+                      () => setStatus('Could not change screen sharing.'),
+                    )
+                  }
+                  style={[styles.secondary, screenSharing && styles.selected]}
+                >
+                  <Text style={styles.label}>
+                    {screenSharing ? '☑' : '☐'} Share screen with the agent
+                  </Text>
+                </Pressable>
+              ) : null}
               <Text style={styles.detail}>
-                {screenSharing
+                {!screenSharingSupported
+                  ? 'Screen sharing needs Android 14 or later.'
+                  : screenSharing
                   ? 'Typed and spoken prompts can open apps, act in them, and send their visible text and screenshots to the connected model. Screenshots the agent takes stay on this phone for later prompts, up to 24, and are deleted when you turn this off or sign out.'
                   : 'Off. The agent cannot read or act in other apps.'}
               </Text>
@@ -747,15 +754,17 @@ export default function App() {
                   <Text style={styles.buttonText}>Send</Text>
                 </Pressable>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => handle(tasks.openAccessibilitySettings)}
-              >
-                <Text style={styles.detail}>
-                  Screen sharing needs Android Agent window verification in
-                  Accessibility settings.
-                </Text>
-              </Pressable>
+              {screenSharingSupported ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => handle(tasks.openAccessibilitySettings)}
+                >
+                  <Text style={styles.detail}>
+                    Screen sharing needs Android Agent window verification in
+                    Accessibility settings.
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           )}
         </KeyboardAvoidingView>

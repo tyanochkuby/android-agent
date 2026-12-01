@@ -1,5 +1,5 @@
 import React from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import App from '../App';
 import NativeTasks from '../src/native/NativeTasks';
@@ -82,6 +82,7 @@ function finish(status: string, field: 'reply' | 'detail') {
 let storedSettings: string | null;
 
 beforeEach(() => {
+  jest.spyOn(Platform, 'Version', 'get').mockReturnValue(36);
   storedSettings = null;
   jest
     .mocked(NativeTasks.readSettings)
@@ -140,6 +141,21 @@ beforeEach(() => {
   jest
     .mocked(NativeTasks.failTurn)
     .mockImplementation(finish('FAILED', 'detail'));
+});
+
+afterEach(() => {
+  jest.spyOn(Platform, 'Version', 'get').mockRestore();
+});
+
+test('hides screen sharing on Android 13', async () => {
+  jest.spyOn(Platform, 'Version', 'get').mockReturnValue(33);
+  await render(<App />);
+  expect(
+    screen.queryByRole('switch', { name: 'Share screen with the agent' }),
+  ).toBeNull();
+  expect(
+    screen.getByText('Screen sharing needs Android 14 or later.'),
+  ).toBeTruthy();
 });
 
 async function connectCompanion(model: jest.Mock) {

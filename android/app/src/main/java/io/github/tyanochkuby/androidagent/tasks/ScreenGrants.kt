@@ -1,6 +1,7 @@
 package io.github.tyanochkuby.androidagent.tasks
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import java.util.UUID
 
@@ -9,9 +10,11 @@ import java.util.UUID
  * user turns it off. Off is the default.
  */
 internal object ScreenConsent {
-  fun enabled(context: Context) = preferences(context).getBoolean(KEY, false)
+  fun enabled(context: Context) = Build.VERSION.SDK_INT >= 34 &&
+    preferences(context).getBoolean(KEY, false)
 
   fun set(context: Context, enabled: Boolean) {
+    check(!enabled || Build.VERSION.SDK_INT >= 34) { "Screen sharing needs Android 14 or later." }
     check(preferences(context).edit().putBoolean(KEY, enabled).commit()) { "Could not save the setting." }
   }
 

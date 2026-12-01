@@ -30,7 +30,7 @@ class ScreenshotsTest {
     now += 1_000
     val middle = store.save("companion:b", "com.example.app", byteArrayOf(2))
     now += 1_000
-    val newest = store.save("chatgpt:a", "com.example.other", byteArrayOf(3))
+    val newest = store.save("chatgpt:a", "android", byteArrayOf(3))
     assertNull(store.read("chatgpt:a", oldest.id))
     assertEquals(listOf(newest), store.list("chatgpt:a"))
     assertEquals(listOf(middle), store.list("companion:b"))
