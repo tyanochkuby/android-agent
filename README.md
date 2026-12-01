@@ -70,6 +70,8 @@ Screen sharing requires Android 14 or later and is off by default. **Share scree
 
 On Android 14 and later, `get_screen` also takes a screenshot of the app the agent is working in, but only when the model asks for one during a prompt. Screenshots of secure windows are refused. Taken screenshots stay in app-private storage for later prompts, up to 24, scoped to the signed-in account; `list_screenshots` and `read_screenshot` reach them by ID. Turning the setting off or signing out deletes them. Direct ChatGPT sign-in sends the image to the model. The companion connection is text-only and gets the visible text instead.
 
+Android Agent checks window protection before returning an observation or dispatching an action. Android exposes protection verification and accessibility actions as separate operations. A window can change after the protection check and before Android handles the action.
+
 On Android 16, the voice assistant can also use the screen. With screen sharing on, a request spoken over another app can read that app and continue in up to three other apps, for example to add tracks from a video description to a playlist. With it off, voice requests stay text-only.
 
 ## Checks

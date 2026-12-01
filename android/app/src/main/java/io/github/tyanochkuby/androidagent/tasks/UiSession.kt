@@ -83,8 +83,9 @@ internal class UiSession(
   suspend fun observe(): UiSnapshot? {
     check(Build.VERSION.SDK_INT >= 34) { "Screen sharing needs Android 14 or later." }
     val activeWindow = withRoot { it.windowId } ?: return null
-    if (!verifyUnprotectedWindow(activeWindow)) return null
+    val previous = snapshot
     val observed = readSnapshot(activeWindow) ?: return null
+    if (!verifyUnprotectedWindow(activeWindow) || snapshot !== previous) return null
     snapshot = observed
     return observed.ui
   }
@@ -132,8 +133,8 @@ internal class UiSession(
       if (after.ui.elements != before.ui.elements || after.identities != before.identities) return null
       val jpeg = withContext(Dispatchers.Default) { encode(shot) }
       if (!hasAccess() || snapshot !== previous || observer.activeWindowId(targetPackage) != window) return null
-      snapshot = after
-      return UiCapture(targetPackage, after.ui, jpeg)
+      snapshot = before
+      return UiCapture(targetPackage, before.ui, jpeg)
     } finally {
       shot.hardwareBuffer.close()
     }
@@ -214,8 +215,12 @@ internal class UiSession(
     if (destination != null) {
       require(destination != targetPackage && destination != observer.packageName)
     }
-    if (withRoot { it.windowId } != previous.ui.windowId) return "stale"
-    if (!verifyUnprotectedWindow(previous.ui.windowId)) return "stale"
+    val sourceWindow = previous.ui.windowId
+    val hadLandingHeading = withRoot { root ->
+      if (root.windowId != sourceWindow) return@withRoot null
+      landingLabel != null && containsHeading(root, targetPackage, landingLabel, intArrayOf(400), 0)
+    } ?: return "stale"
+    if (!verifyUnprotectedWindow(sourceWindow)) return "stale"
     if (snapshot !== previous) return "stale"
     snapshot = null
     val expected = previous.ui.elements.getOrNull(elementIndex)
@@ -223,7 +228,6 @@ internal class UiSession(
     val witness = previous.ui.elements.getOrNull(witnessIndex)
       ?: error("This element is not in the snapshot.")
     check(witness.path.take(expected.path.size) == expected.path) { "The label must belong to the target element." }
-    var windowWithHeading: Int? = null
     val accepted = withRoot { root ->
       if (root.windowId != previous.ui.windowId ||
         atPath(root, witness.path, 0) {
@@ -263,9 +267,6 @@ internal class UiSession(
         }
         if (text == null || landingLabel != null) {
           check(expected.clickable) { "This element does not support click." }
-          if (landingLabel != null && containsHeading(root, targetPackage, landingLabel, intArrayOf(400), 0)) {
-            windowWithHeading = root.windowId
-          }
           expectedHandoff = destination
           chooserClasses = chooser
           chooserWindowId = null
@@ -316,7 +317,7 @@ internal class UiSession(
       }
     }
     return if (landingLabel == null || landingPackage == null) "issued"
-    else checkLanding(landingPackage, landingLabel, windowWithHeading)
+    else checkLanding(landingPackage, landingLabel, sourceWindow.takeIf { hadLandingHeading })
   }
 
   private fun handoffWindow(destination: String): Int? =
@@ -335,9 +336,7 @@ internal class UiSession(
             if (destination != null && (active != expectedPackage || !isSystemApp(active)))
               return@withTimeoutOrNull "landing_unverified"
             val window = observer.activeWindowId(active).takeIf { active == expectedPackage }
-            if (window != null && verifyUnprotectedWindow(window) {
-                observer.activeWindowId(active).takeIf { hasAccess() }
-              }) {
+            if (window != null) {
               val root = observer.rootInActiveWindow
               if (root != null) {
                 val found = useNode(root) {
@@ -345,7 +344,9 @@ internal class UiSession(
                     (active != targetPackage || window != windowWithHeading) &&
                     containsHeading(root, active, label, intArrayOf(400), 0)
                 }
-                if (found && hasAccess() && observer.activeWindowId(active) == window)
+                if (found && verifyUnprotectedWindow(window) {
+                    observer.activeWindowId(active).takeIf { hasAccess() }
+                  })
                   return@withTimeoutOrNull "landing_verified"
               }
             }
