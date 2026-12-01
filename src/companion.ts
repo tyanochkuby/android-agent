@@ -69,7 +69,7 @@ export function companion(
   }
 
   function infer(liveOnly: boolean, signal?: AbortSignal): Model {
-    return async (instructions, input) => {
+    return async (instructions, input, turnSignal) => {
       const result = await request<{ text: string; inputTokens?: number }>(
         '/infer',
         'POST',
@@ -80,7 +80,7 @@ export function companion(
           input: input.map(({ role, content }) => ({ role, content })),
           liveOnly,
         },
-        signal,
+        signal ?? turnSignal,
       );
       onUsage?.(result.inputTokens);
       return result.text;

@@ -62,6 +62,7 @@ internal class UiSession(
   private var chooserClasses = emptySet<String>()
   private var chooserWindowId: Int? = null
   private var boundWindowId: Int? = null
+  private var verifiedHandoffWindow: Int? = null
   private var checkingLanding = false
   private var windowId: Int? = null
   @Volatile private var stopped = false
@@ -75,18 +76,28 @@ internal class UiSession(
     chooserClasses = emptySet()
     chooserWindowId = null
     boundWindowId = null
+    verifiedHandoffWindow = null
     checkingLanding = false
     stopped = true
     snapshot = null
   }
 
-  fun observe(): UiSnapshot? = withRoot { root ->
-    val elements = mutableListOf<UiElement>()
-    val identities = mutableListOf<String>()
-    val limits = mutableListOf<Int>()
-    collect(root, emptyList(), Collected(elements, identities, limits), intArrayOf(0))
-    UiSnapshot(UUID.randomUUID().toString(), root.windowId, elements).also {
-      snapshot = SelectionSnapshot(it, identities, limits)
+  suspend fun observe(): UiSnapshot? {
+    val activeWindow = withRoot { it.windowId } ?: return null
+    if (verifiedHandoffWindow != null && verifiedHandoffWindow != activeWindow) {
+      check(Build.VERSION.SDK_INT >= 34)
+      if (!verifyUnprotectedWindow(activeWindow)) return null
+      verifiedHandoffWindow = activeWindow
+    }
+    return withRoot { root ->
+      if (root.windowId != activeWindow) return@withRoot null
+      val elements = mutableListOf<UiElement>()
+      val identities = mutableListOf<String>()
+      val limits = mutableListOf<Int>()
+      collect(root, emptyList(), Collected(elements, identities, limits), intArrayOf(0))
+      UiSnapshot(UUID.randomUUID().toString(), root.windowId, elements).also {
+        snapshot = SelectionSnapshot(it, identities, limits)
+      }
     }
   }
 
@@ -181,6 +192,7 @@ internal class UiSession(
     } ?: false
 
   suspend fun act(snapshotId: String, elementIndex: Int, witnessIndex: Int, text: String?, action: String?, chooser: Set<String>): String {
+    check(boundWindowId == null) { "Select the recipient yourself in the Android Sharesheet." }
     val previous = snapshot
     if (previous?.ui?.id != snapshotId) {
       snapshot = null
@@ -190,7 +202,6 @@ internal class UiSession(
     val landingPackage = action?.takeIf { it.startsWith("verify_landing:") }
       ?.substringAfter(':')?.ifEmpty { targetPackage }
     val landingLabel = landingPackage?.let {
-      require(boundWindowId == null) { "Use an explicit destination to leave the Android Sharesheet." }
       require(text != null && text.isNotBlank() && text.length <= 200)
       text
     }
@@ -286,6 +297,7 @@ internal class UiSession(
               if (verified && hasAccess() && handoffWindow(destination) == window) {
                 targetPackage = destination
                 windowId = window
+                verifiedHandoffWindow = window
                 boundWindowId = window.takeIf { chooserClasses.isNotEmpty() }
                 expectedHandoff = null
                 return@withTimeoutOrNull true

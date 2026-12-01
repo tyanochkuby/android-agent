@@ -152,7 +152,18 @@ async function checkPhotos() {
       () => control('Open Sharesheet'),
       selection => ui.click(selection, 'sharesheet'),
     );
-    await ui.waitFor(snapshot => select(snapshot, (_, index) => index === 0));
+    const chooser = await ui.waitFor(snapshot =>
+      select(snapshot, (_, index) => index === 0),
+    );
+    await ui.click(chooser, 'com.example.recipient').then(
+      () => {
+        throw new Error('The Sharesheet accepted an unverified recipient.');
+      },
+      error => {
+        if (!String(error).includes('Select the recipient yourself'))
+          throw error;
+      },
+    );
   });
 }
 

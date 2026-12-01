@@ -13,6 +13,7 @@ export type Message = {
 export type Model = ((
   instructions: string,
   input: Message[],
+  signal?: AbortSignal,
 ) => Promise<string>) & { images?: boolean };
 
 export type Screenshot = { id: string; app: string; capturedAt: string };
@@ -69,7 +70,7 @@ Use {"tool":"open_settings","page":"security"} for Security & privacy or page:"a
 {"tool":"focus","match":{"resourceId":"query"}}
 {"tool":"set_text","match":{"resourceId":"query"},"text":"example"}
 {"tool":"submit_text","match":{"resourceId":"query"},"text":"example"}
-Use nextPackage:"sharesheet" when clicking Share to follow Android’s chooser. Inside it, use nextPackage with the chosen app’s package. This follows the handoff in place.
+Use nextPackage:"sharesheet" when clicking Share to open Android’s chooser. The user selects the recipient there. Focus, keyboard submit, long press, scroll, and handoffs need Android 14.
 To verify a page opened, add "verifyLabel":"Page title" to click. The current app is expected unless you set verifyPackage to a system app package. For Wallpaper & style use "verifyPackage":"wallpaper". Wait for landing_verified. If you get issued, observe the current page.
 Match one control by exact label, description, or resourceId. Editable labels show hints. Use editable:false to distinguish buttons from fields. Use {"focused":true} for an unlabeled focused editor. Keyboard submit needs canSubmit on the focused editor and its exact text. Otherwise click a visible Search button. Observe the outcome after dispatch. Change the action or screen before retrying a failure.`;
 
@@ -382,11 +383,33 @@ export async function runAgent(
   const source = typeof screen === 'object' ? screen.source : undefined;
   const grant = typeof screen === 'object' ? screen.grant : undefined;
   const deadline = Date.now() + workflowDurationMs;
+  const timeoutMessage =
+    'The agent ran out of time. Check the device for any actions already taken.';
   function checkDeadline() {
     if (Date.now() >= deadline) {
-      throw new Error(
-        'The agent ran out of time. Check the device for any actions already taken.',
-      );
+      throw new Error(timeoutMessage);
+    }
+  }
+  async function infer(callModel: Model) {
+    checkDeadline();
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        callModel(
+          instructions,
+          input.map(message => ({ ...message })),
+          controller.signal,
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(timeoutMessage));
+            controller.abort();
+          }, Math.max(0, deadline - Date.now()));
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
   // The source note follows the prompt, so earlier messages stay a reusable prefix.
@@ -663,13 +686,8 @@ export async function runAgent(
       if (input.some(message => message.screenData)) {
         await ensureScreenAccess();
       }
-      const raw =
-        typeof model === 'string'
-          ? model
-          : await model(
-              instructions,
-              input.map(message => ({ ...message })),
-            );
+      const raw = typeof model === 'string' ? model : await infer(model);
+      checkDeadline();
       const decisions = parseDecisions(raw);
       if (!decisions) {
         if (typeof model === 'string')
@@ -710,6 +728,7 @@ export async function runAgent(
         }
         const usesScreen = shareScreen && decision.tool !== 'start_timer';
         if (usesScreen) await ensureScreenAccess();
+        checkDeadline();
         attempted++;
         try {
           const result = {

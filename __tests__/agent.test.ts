@@ -238,6 +238,7 @@ test('screen tools are always advertised and explain how to turn sharing on', as
   expect(model.mock.calls[0]).toEqual([
     instructions,
     [{ role: 'user', content: 'Open Maps' }],
+    expect.any(AbortSignal),
   ]);
   expect(instructions).toContain('{"tool":"get_screen"}');
   expect(tools.openApp).not.toHaveBeenCalled();
@@ -347,6 +348,7 @@ test('screen sharing keeps the prompt prefix unchanged', async () => {
   expect(model.mock.calls[0]).toEqual([
     instructions,
     [...history, { role: 'user', content: 'Open Maps' }],
+    expect.any(AbortSignal),
   ]);
 });
 
@@ -527,7 +529,7 @@ test('stops when successful observations alternate with a failing action', async
   expect(tools.closeUi).toHaveBeenCalledTimes(1);
 });
 
-test('stops a stalled turn at its time budget before dispatching more tools', async () => {
+test('rejects a finish that arrives after the deadline', async () => {
   const now = jest.spyOn(Date, 'now').mockReturnValue(0);
   const tools = device();
   const model = decisions(
@@ -536,7 +538,7 @@ test('stops a stalled turn at its time budget before dispatching more tools', as
   );
   model.mockImplementationOnce(async () => {
     now.mockReturnValue(180_000);
-    return '[{"tool":"observe_ui"}]';
+    return '[{"tool":"finish","message":"Too late."}]';
   });
   try {
     await expect(runAgent('Find a place', model, tools, true)).rejects.toThrow(
@@ -546,6 +548,31 @@ test('stops a stalled turn at its time budget before dispatching more tools', as
     expect(tools.closeUi).toHaveBeenCalledTimes(1);
   } finally {
     now.mockRestore();
+  }
+});
+
+test('aborts pending inference and closes the UI session at the deadline', async () => {
+  jest.useFakeTimers();
+  const tools = device();
+  const model = decisions({
+    tool: 'open_app',
+    packageName: 'com.example.maps',
+  });
+  let signal: AbortSignal | undefined;
+  model.mockImplementationOnce(async (_, __, pending) => {
+    signal = pending;
+    return new Promise<string>(() => {});
+  });
+  try {
+    const outcome = runAgent('Find a place', model, tools, true);
+    await Promise.all([
+      expect(outcome).rejects.toThrow('ran out of time'),
+      jest.advanceTimersByTimeAsync(180_000),
+    ]);
+    expect(signal?.aborted).toBe(true);
+    expect(tools.closeUi).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
   }
 });
 

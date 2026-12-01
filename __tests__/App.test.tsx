@@ -301,9 +301,11 @@ test('starts companion sign-in and runs a prompt once plan usage is enabled', as
     expect(screen.getByText('Ready for Android tasks.')).toBeTruthy();
     expect(signIn).toHaveBeenCalledTimes(1);
     expect(check).toHaveBeenCalledTimes(1);
-    expect(model).toHaveBeenCalledWith(expect.stringContaining('get_screen'), [
-      { role: 'user', content: 'What can you do?' },
-    ]);
+    expect(model).toHaveBeenCalledWith(
+      expect.stringContaining('get_screen'),
+      [{ role: 'user', content: 'What can you do?' }],
+      expect.any(AbortSignal),
+    );
   } finally {
     bridge.mockRestore();
   }
@@ -399,9 +401,11 @@ test('pairing again keeps history local until sharing is enabled', async () => {
     );
     expect(screen.getByText('Private history')).toBeTruthy();
     await ask('New prompt');
-    expect(model).toHaveBeenLastCalledWith(expect.any(String), [
-      { role: 'user', content: 'New prompt' },
-    ]);
+    expect(model).toHaveBeenLastCalledWith(
+      expect.any(String),
+      [{ role: 'user', content: 'New prompt' }],
+      expect.any(AbortSignal),
+    );
   } finally {
     bridge.mockRestore();
   }
@@ -604,6 +608,7 @@ test('saves the prompt before inference and sends completed turns with a follow-
   expect(model.mock.calls[0]).toEqual([
     instructions,
     [{ role: 'user', content: 'My dog is Rex.' }],
+    expect.any(AbortSignal),
   ]);
   expect(model.mock.calls[1]).toEqual([
     instructions,
@@ -612,6 +617,7 @@ test('saves the prompt before inference and sends completed turns with a follow-
       { role: 'assistant', content: 'Nice to meet Rex.' },
       { role: 'user', content: 'What is my dog called?' },
     ],
+    expect.any(AbortSignal),
   ]);
   expect(screen.getByText('Your dog is Rex.')).toBeTruthy();
 });

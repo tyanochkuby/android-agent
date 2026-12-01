@@ -447,10 +447,11 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     if (action?.startsWith("handoff:") == true) {
       val destination = action.substringAfter(':')
       require(text == null && (destination == "sharesheet" || destination == "android" || destination.matches(PACKAGE_NAME)))
-      if (destination == "sharesheet") {
-        val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*"), null)
-        val activity = context.packageManager.resolveActivity(chooser, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
-          ?.activityInfo ?: error("Android Sharesheet is unavailable.")
+      val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*"), null)
+      val activity = context.packageManager.resolveActivity(chooser, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
+        ?.activityInfo
+      check(destination != "sharesheet" || activity != null) { "Android Sharesheet is unavailable." }
+      if (activity != null && (destination == "sharesheet" || destination == activity.packageName)) {
         command = "handoff:${activity.packageName}"
         chooserClasses = setOfNotNull(activity.name, activity.targetActivity)
       }
