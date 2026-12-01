@@ -267,6 +267,9 @@ internal class UiSession(
         }
         if (text == null || landingLabel != null) {
           check(expected.clickable) { "This element does not support click." }
+          if (landingLabel != null &&
+            containsHeading(root, targetPackage, landingLabel, intArrayOf(400), 0) != hadLandingHeading
+          ) return@atPath null
           expectedHandoff = destination
           chooserClasses = chooser
           chooserWindowId = null
