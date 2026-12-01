@@ -62,7 +62,11 @@ export const conversation = {
   // Returns model input from completed turns: the checkpoint, then exact turns after its coverage.
   // Past `budget.compactAt` estimated tokens it first summarizes that input through `model` and
   // switches to the saved summary.
-  async context(model: Model, budget: ContextBudget): Promise<Message[]> {
+  async context(
+    model: Model,
+    budget: ContextBudget,
+    signal?: AbortSignal,
+  ): Promise<Message[]> {
     const limit = budget.historyTokens;
     const saved = await NativeTasks.readCheckpoint();
     let checkpoint: Checkpoint | null =
@@ -72,7 +76,7 @@ export const conversation = {
       !read.complete ||
       requestSize(prefix(checkpoint, read.turns)).tokens > budget.compactAt
     ) {
-      const next = await compact(model, checkpoint, read.turns, budget);
+      const next = await compact(model, checkpoint, read.turns, budget, signal);
       if (next) {
         checkpoint = next;
         read = await uncovered(checkpoint, limit, budget);
@@ -191,9 +195,14 @@ async function compact(
     ...prefix(checkpoint, turns),
     { role: 'user', content: summaryRequest },
   ];
-  if (!turns.length || !fits(input, budget.requestTokens, budget)) return null;
+  if (
+    signal?.aborted ||
+    !turns.length ||
+    !fits(input, budget.requestTokens, budget)
+  )
+    return null;
   try {
-    const summary = finishMessage(await model(instructions, input));
+    const summary = finishMessage(await model(instructions, input, signal));
     if (!summary || signal?.aborted) return null;
     const next = { summary, covers: turns[turns.length - 1].id };
     await NativeTasks.saveCheckpoint(next.summary, next.covers);

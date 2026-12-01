@@ -106,6 +106,19 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    async function refreshAccount() {
+      const { session: saved } = await settings.read();
+      const accountStatus = await chatgpt.status();
+      if (!active) return;
+      setAccount(accountStatus);
+      if (
+        saved?.chatgpt &&
+        (!accountStatus?.signedIn || accountStatus.account !== saved.id)
+      ) {
+        await recoverChatGPTConnection(saved.id);
+      }
+    }
+    const refreshSignIn = () => refreshAccount().catch(() => {});
     NativeTasks.speechModelStatus()
       .then(saved => active && setSpeechModel(saved))
       .catch(() => {});
@@ -117,10 +130,10 @@ export default function App() {
       .read()
       .then(saved => active && setConfig(saved))
       .catch(() => {});
-    chatgpt
-      .status()
-      .then(saved => active && setAccount(saved))
-      .catch(() => {});
+    refreshSignIn();
+    const appState = AppState.addEventListener('change', state => {
+      if (state === 'active') refreshSignIn();
+    });
     loadHistory().catch(
       () => active && setAnswer('Could not load the conversation.'),
     );
@@ -132,10 +145,7 @@ export default function App() {
       setPending(prompts.busy);
       loadHistory().catch(() => {});
       if (prompts.busy) return;
-      chatgpt
-        .status()
-        .then(saved => active && setAccount(saved))
-        .catch(() => {});
+      refreshSignIn();
       tasks
         .read()
         .then(snapshot => active && updateTask(snapshot))
@@ -144,6 +154,7 @@ export default function App() {
     });
     return () => {
       active = false;
+      appState.remove();
       unsubscribe();
       unsubscribeSettings();
     };

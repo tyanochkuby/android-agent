@@ -383,28 +383,23 @@ export type AgentTools = {
   report?: (stats: { attempted: number; failed: number }) => void;
 };
 
-export async function runAgent(
-  prompt: string,
-  model: Model | string,
-  tools: AgentTools,
-  screen: Screen = false,
-  history: Message[] = [],
-  budget = contextBudget(null),
-): Promise<string> {
-  const shareScreen = screen !== false;
-  const source = typeof screen === 'object' ? screen.source : undefined;
-  const grant = typeof screen === 'object' ? screen.grant : undefined;
+export function createWorkflowDeadline(
+  schedule: AgentTools['inferenceDeadline'],
+) {
   const deadline = Date.now() + workflowDurationMs;
-  function checkDeadline() {
-    if (Date.now() >= deadline) {
-      throw new WorkflowTimeout();
-    }
+  function check() {
+    if (Date.now() >= deadline) throw new WorkflowTimeout();
   }
-  async function infer(callModel: Model) {
-    checkDeadline();
+  async function run<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    check();
     const controller = new AbortController();
-    const remaining = Math.max(0, deadline - Date.now());
-    const nativeDeadline = tools.inferenceDeadline?.(remaining);
+    const remaining = Math.min(
+      workflowDurationMs,
+      Math.max(0, deadline - Date.now()),
+    );
+    const nativeDeadline = schedule?.(remaining);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const expired =
@@ -412,16 +407,14 @@ export async function runAgent(
         new Promise<void>(resolve => {
           timer = setTimeout(resolve, remaining);
         });
-      return await Promise.race([
-        callModel(
-          instructions,
-          input.map(message => ({ ...message })),
-          controller.signal,
-        ),
+      const result = await Promise.race([
+        operation(controller.signal),
         expired.then(() => {
           throw new WorkflowTimeout();
         }),
       ]);
+      check();
+      return result;
     } catch (error) {
       controller.abort();
       throw error;
@@ -430,6 +423,21 @@ export async function runAgent(
       nativeDeadline?.cancel();
     }
   }
+  return { check, run };
+}
+
+export async function runAgent(
+  prompt: string,
+  model: Model | string,
+  tools: AgentTools,
+  screen: Screen = false,
+  history: Message[] = [],
+  budget = contextBudget(null),
+  deadline = createWorkflowDeadline(tools.inferenceDeadline),
+): Promise<string> {
+  const shareScreen = screen !== false;
+  const source = typeof screen === 'object' ? screen.source : undefined;
+  const grant = typeof screen === 'object' ? screen.grant : undefined;
   // The source note follows the prompt, so earlier messages stay a reusable prefix.
   const input: Message[] = [
     ...history,
@@ -688,7 +696,7 @@ export async function runAgent(
 
   try {
     for (let turn = 0; ; turn++) {
-      checkDeadline();
+      deadline.check();
       for (const { message, results, screenshot } of toolMessages) {
         message.content = JSON.stringify({ toolResults: results });
         if (screenshot) message.screenshot = screenshot;
@@ -704,8 +712,17 @@ export async function runAgent(
       if (input.some(message => message.screenData)) {
         await ensureScreenAccess();
       }
-      const raw = typeof model === 'string' ? model : await infer(model);
-      checkDeadline();
+      const raw =
+        typeof model === 'string'
+          ? model
+          : await deadline.run(signal =>
+              model(
+                instructions,
+                input.map(message => ({ ...message })),
+                signal,
+              ),
+            );
+      deadline.check();
       const decisions = parseDecisions(raw);
       if (!decisions) {
         if (typeof model === 'string')
@@ -733,7 +750,7 @@ export async function runAgent(
       };
       for (const decision of decisions) {
         if (decision.tool === 'finish') return decision.message;
-        checkDeadline();
+        deadline.check();
         const call = JSON.stringify(decision);
         if (failedCalls.get(call) === screenKey()) {
           failed++;
@@ -746,7 +763,7 @@ export async function runAgent(
         }
         const usesScreen = shareScreen && decision.tool !== 'start_timer';
         if (usesScreen) await ensureScreenAccess();
-        checkDeadline();
+        deadline.check();
         attempted++;
         try {
           const result = {

@@ -441,6 +441,7 @@ describe('history without sharing', () => {
     });
     jest
       .mocked(NativeTasks.waitForInferenceDeadline)
+      .mockImplementationOnce(() => new Promise(() => {}))
       .mockResolvedValueOnce(undefined);
 
     await ask('Hello');
@@ -450,6 +451,66 @@ describe('history without sharing', () => {
       detail: expect.stringContaining('ran out of time'),
     });
     expect(JSON.parse(storedSettings!).session.id).toBe('user-1');
+  });
+
+  test('expires foreground history compaction before starting agent inference', async () => {
+    turns = [
+      {
+        id: '1',
+        prompt: 'Earlier question',
+        reply: 'a'.repeat(46_000),
+        status: 'COMPLETED',
+        detail: null,
+        taskIds: [],
+      },
+    ];
+    await render(<App />);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    );
+    await fireEvent.press(
+      screen.getByRole('checkbox', { name: 'Share earlier conversation' }),
+    );
+    let expire = () => {};
+    jest.mocked(NativeTasks.waitForInferenceDeadline).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          expire = resolve;
+        }),
+    );
+    respond.mockImplementationOnce(async () => {
+      expire();
+      return new Promise(() => {});
+    });
+
+    await ask('Next question');
+
+    expect(lastInput().at(-1).content).toContain('Summarize the conversation');
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(turns.at(-1)).toMatchObject({
+      status: 'FAILED',
+      detail: expect.stringContaining('ran out of time'),
+    });
+  });
+
+  test('restores sign-in on load when saved direct credentials expired', async () => {
+    storedSettings = JSON.stringify({
+      pairingCode: '',
+      shareHistory: true,
+      session: { id: 'user-1', chatgpt: true, contextWindow: null },
+    });
+    jest
+      .mocked(NativeTasks.chatgptStatus)
+      .mockResolvedValue(
+        JSON.stringify({ account: 'user-1', signedIn: false }),
+      );
+
+    await render(<App />);
+
+    expect(JSON.parse(storedSettings!).session).toBeUndefined();
+    expect(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    ).toBeTruthy();
   });
 
   test('shows sign-in immediately when a failed refresh clears native credentials', async () => {

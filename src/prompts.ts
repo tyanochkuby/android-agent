@@ -1,5 +1,6 @@
 import {
   contextBudget,
+  createWorkflowDeadline,
   runAgent,
   ScreenAccessEnded,
   WorkflowTimeout,
@@ -61,15 +62,16 @@ export function exclusive<T>(operation: () => Promise<T>) {
 
 // Recheck after foreground work settles, since it may have signed in or switched connections.
 export async function recoverChatGPTConnection(account: string) {
-  if ((await chatgpt.status())?.signedIn) return;
+  const { session } = await settings.read();
+  if (!session?.chatgpt || session.id !== account) return;
+  const nativeAccount = await chatgpt.status();
+  if (nativeAccount?.signedIn && nativeAccount.account === account) return;
   while (current) await current.catch(() => {});
   await exclusive(async () => {
-    const { session } = await settings.read();
-    if (
-      session?.chatgpt &&
-      session.id === account &&
-      !(await chatgpt.status())?.signedIn
-    ) {
+    const { session: saved } = await settings.read();
+    if (!saved?.chatgpt || saved.id !== account) return;
+    const latest = await chatgpt.status();
+    if (!latest?.signedIn || latest.account !== account) {
       await settings.disconnect();
     }
   });
@@ -142,6 +144,8 @@ export async function ask(
       throw new Error('Sign in with ChatGPT in Android Agent.');
     }
     const budget = contextBudget(session.contextWindow);
+    const device = tools(id);
+    const deadline = createWorkflowDeadline(device.inferenceDeadline);
     const model = connectedModel(
       config.pairingCode,
       session,
@@ -149,22 +153,25 @@ export async function ask(
       undefined,
       shareHistory,
     );
-    outcome = {
-      reply: await runAgent(
-        message,
-        model,
-        tools(id),
-        screen,
-        shareHistory
-          ? await conversation.context(model, budget)
-          : await conversation.since(
-              session.chatgpt ? null : scope?.since ?? null,
-              budget,
-              owner,
-            ),
-        budget,
-      ),
-    };
+    const history = await deadline.run(signal =>
+      shareHistory
+        ? conversation.context(model, budget, signal)
+        : conversation.since(
+            session.chatgpt ? null : scope?.since ?? null,
+            budget,
+            owner,
+          ),
+    );
+    const reply = await runAgent(
+      message,
+      model,
+      device,
+      screen,
+      history,
+      budget,
+      deadline,
+    );
+    outcome = { reply };
   } catch (error) {
     compactor.report(undefined);
     // The native vault knows whether a failed refresh discarded the credentials.
