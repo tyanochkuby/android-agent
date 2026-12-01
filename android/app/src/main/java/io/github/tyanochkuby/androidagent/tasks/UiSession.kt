@@ -308,6 +308,7 @@ internal class UiSession(
           error("The UI session ended during the handoff.")
         }
         check(handedOff == true) { "Android did not show the expected destination." }
+        if (chooser.isNotEmpty()) return "sharesheet_opened"
       } catch (error: Exception) {
         stop()
         throw error

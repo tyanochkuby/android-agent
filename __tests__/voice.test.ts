@@ -17,6 +17,7 @@ jest.mock('../src/native/NativeTasks', () => ({
     readSettings: jest.fn(),
     saveSettings: jest.fn(),
     finishVoiceTurn: jest.fn(),
+    acceptVoiceReply: jest.fn(async () => 'true'),
     startVoiceTimer: jest.fn(async () => 'issued'),
     chatgptStatus: jest.fn(async () => null),
     chatgptSignIn: jest.fn(),
@@ -69,10 +70,9 @@ test('runs the transcript as a saved turn and returns the reply', async () => {
     String(turn),
     'It is sunny.',
   );
-  expect(NativeTasks.finishVoiceTurn).toHaveBeenCalledWith(
+  expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledWith(
     'voice-1',
     'It is sunny.',
-    false,
   );
 });
 
@@ -91,10 +91,9 @@ test('routes a spoken countdown to Clock without screen sharing', async () => {
   expect(NativeTasks.startVoiceTimer).toHaveBeenCalledWith('voice-2', 1800);
   expect(NativeTasks.submit).not.toHaveBeenCalled();
   expect(JSON.stringify(model.mock.calls[1][1])).toContain('issued');
-  expect(NativeTasks.finishVoiceTurn).toHaveBeenCalledWith(
+  expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledWith(
     'voice-2',
     'Requested a 30-minute timer.',
-    false,
   );
 });
 
@@ -116,6 +115,34 @@ test('records a failed turn while signed out', async () => {
     'voice-3',
     'Sign in with ChatGPT in Android Agent.',
     true,
+  );
+});
+
+test('does not save a successful reply after the native voice request ends', async () => {
+  model.mockResolvedValue('[{"tool":"finish","message":"Too late."}]');
+  jest.mocked(NativeTasks.acceptVoiceReply).mockResolvedValueOnce('false');
+
+  await voiceTurn({ id: 'expired-native', transcript: 'Hello' });
+
+  expect(NativeTasks.completeTurn).not.toHaveBeenCalled();
+  expect(NativeTasks.failTurn).toHaveBeenCalledWith(
+    String(turn),
+    expect.stringContaining('ran out of time'),
+  );
+});
+
+test('uses the original voice deadline before calling inference', async () => {
+  await voiceTurn({
+    id: 'expired-before-js',
+    transcript: 'Hello',
+    deadline: Date.now() - 1,
+  });
+
+  expect(model).not.toHaveBeenCalled();
+  expect(NativeTasks.acceptVoiceReply).not.toHaveBeenCalled();
+  expect(NativeTasks.failTurn).toHaveBeenCalledWith(
+    String(turn),
+    expect.stringContaining('ran out of time'),
   );
 });
 
@@ -143,10 +170,9 @@ test('answers on the ChatGPT account signed in on the phone', async () => {
     expect.stringContaining('"content":"Hello"'),
     false,
   );
-  expect(NativeTasks.finishVoiceTurn).toHaveBeenCalledWith(
+  expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledWith(
     'voice-6',
     'Hi there.',
-    false,
   );
 });
 
@@ -157,7 +183,7 @@ test('ignores a repeated delivery of the same transcript', async () => {
   await voiceTurn({ id: 'voice-4', transcript: 'Hello' });
 
   expect(NativeTasks.startTurn).toHaveBeenCalledTimes(1);
-  expect(NativeTasks.finishVoiceTurn).toHaveBeenCalledTimes(1);
+  expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledTimes(1);
 });
 
 test('reports busy without starting a turn while another prompt runs', async () => {
@@ -215,9 +241,8 @@ test('reads the app the user asked from under the screen grant', async () => {
   expect(JSON.stringify(model.mock.calls[1][1])).toContain('FAV TRACKS');
   expect(NativeTasks.submit).not.toHaveBeenCalled();
   expect(NativeTasks.stopUi).toHaveBeenCalledTimes(1);
-  expect(NativeTasks.finishVoiceTurn).toHaveBeenCalledWith(
+  expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledWith(
     'voice-7',
     'Together.',
-    false,
   );
 });

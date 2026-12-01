@@ -38,6 +38,7 @@ jest.mock('../src/native/NativeTasks', () => ({
     readSettings: jest.fn(),
     saveSettings: jest.fn(),
     finishVoiceTurn: jest.fn(),
+    acceptVoiceReply: jest.fn(async () => 'true'),
     speechModelStatus: jest.fn(async () => null),
     beginTypedScreenAccess: jest.fn(async () => null),
     screenSharing: jest.fn(async () => 'false'),

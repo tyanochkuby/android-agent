@@ -116,6 +116,10 @@ export async function ask(
   message: string,
   screen: Screen,
   tools: (turn: string) => AgentTools,
+  voice?: {
+    deadline?: number;
+    acceptReply: (reply: string) => Promise<boolean>;
+  },
 ) {
   compactor.report(undefined);
   let config = await settings.read();
@@ -145,7 +149,10 @@ export async function ask(
     }
     const budget = contextBudget(session.contextWindow);
     const device = tools(id);
-    const deadline = createWorkflowDeadline(device.inferenceDeadline);
+    const deadline = createWorkflowDeadline(
+      device.inferenceDeadline,
+      voice?.deadline,
+    );
     const model = connectedModel(
       config.pairingCode,
       session,
@@ -171,6 +178,8 @@ export async function ask(
       budget,
       deadline,
     );
+    deadline.check();
+    if (voice && !(await voice.acceptReply(reply))) throw new WorkflowTimeout();
     outcome = { reply };
   } catch (error) {
     compactor.report(undefined);

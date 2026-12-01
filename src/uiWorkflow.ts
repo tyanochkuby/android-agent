@@ -76,7 +76,7 @@ export async function actOn(
 ) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const outcome = await act(await find());
-    if (outcome === 'issued') return;
+    if (outcome === 'issued' || outcome === 'sharesheet_opened') return;
     if (outcome !== 'stale') throw new Error('Unexpected UI action outcome.');
   }
   throw new Error('The screen kept changing before the action could run.');

@@ -63,6 +63,7 @@ export interface Spec extends TurboModule {
     shareHistory: boolean,
   ): Promise<string>;
   startVoiceTimer(id: string, seconds: number): Promise<string>;
+  acceptVoiceReply(id: string, reply: string): Promise<string>;
   finishVoiceTurn(id: string, text: string, failed: boolean): Promise<void>;
 }
 

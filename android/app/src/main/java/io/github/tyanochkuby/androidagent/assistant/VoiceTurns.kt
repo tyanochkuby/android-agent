@@ -6,6 +6,7 @@ import android.os.PowerManager
 import android.provider.AlarmClock
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.facebook.react.ReactApplication
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
@@ -29,6 +30,7 @@ internal object VoiceTurns {
     val timeout: Runnable,
     val screen: ScreenGrants.Grant?,
     val service: AssistantService,
+    val expiresAt: Long,
     var timerIssued: Boolean = false,
     var runtime: ReactContext? = null,
   )
@@ -41,12 +43,14 @@ internal object VoiceTurns {
   fun start(context: AssistantService, transcript: String, screen: ScreenGrants.Grant?, onResult: (text: String, failed: Boolean) -> Unit) {
     UiThreadUtil.assertOnUiThread()
     val id = UUID.randomUUID().toString()
-    val timeout = Runnable { finish(id, "Android Agent did not return a reply in time.", true) }
-    pending[id] = Pending(onResult, timeout, screen, context)
+    val timeout = Runnable { finish(id, TIMEOUT, true) }
+    val expiresAt = SystemClock.elapsedRealtime() + ScreenGrants.LIFETIME_MS
+    pending[id] = Pending(onResult, timeout, screen, context, expiresAt)
     main.postDelayed(timeout, ScreenGrants.LIFETIME_MS)
     val data = Arguments.createMap().apply {
       putString("id", id)
       putString("transcript", transcript)
+      putDouble("deadline", (System.currentTimeMillis() + ScreenGrants.LIFETIME_MS).toDouble())
       screen?.let {
         putMap("screen", Arguments.createMap().apply {
           putString("grant", it.id)
@@ -84,7 +88,7 @@ internal object VoiceTurns {
   fun startTimer(id: String, runtime: ReactContext, seconds: Int) {
     UiThreadUtil.assertOnUiThread()
     require(seconds in 1..86_400)
-    val turn = checkNotNull(pending[id]?.takeIf { it.runtime === runtime }) { "The voice request ended." }
+    val turn = checkNotNull(active(id, runtime)) { "The voice request ended." }
     check(!turn.timerIssued) { "A timer was already requested." }
     val service = turn.service
     check(!service.getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
@@ -97,6 +101,18 @@ internal object VoiceTurns {
       .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
   }
 
+  private fun active(id: String, runtime: ReactContext) =
+    pending[id]?.takeIf { it.runtime === runtime && SystemClock.elapsedRealtime() < it.expiresAt }
+
+  /** Delivers a successful reply before the JavaScript turn records it as completed. */
+  fun acceptReply(id: String, runtime: ReactContext, reply: String): Boolean {
+    UiThreadUtil.assertOnUiThread()
+    val turn = active(id, runtime) ?: return false
+    pending.remove(id)
+    deliver(turn, reply, false)
+    return true
+  }
+
   fun invalidate(context: ReactContext) = UiThreadUtil.runOnUiThread {
     pending.filterValues { it.runtime === context }.keys.toList().forEach { id ->
       finish(id, "Android Agent restarted before replying.", true)
@@ -106,8 +122,15 @@ internal object VoiceTurns {
   /** Called by the runtime once per turn. Unknown IDs, such as turns started before a process restart, are ignored. */
   fun finish(id: String, text: String, failed: Boolean) {
     val turn = pending.remove(id) ?: return
+    if (SystemClock.elapsedRealtime() >= turn.expiresAt) deliver(turn, TIMEOUT, true)
+    else deliver(turn, text, failed)
+  }
+
+  private fun deliver(turn: Pending, text: String, failed: Boolean) {
     main.removeCallbacks(turn.timeout)
     turn.screen?.let { ScreenGrants.revoke(it.id) }
     turn.result(text, failed)
   }
+
+  private const val TIMEOUT = "Android Agent did not return a reply in time."
 }

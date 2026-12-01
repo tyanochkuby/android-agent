@@ -385,8 +385,8 @@ export type AgentTools = {
 
 export function createWorkflowDeadline(
   schedule: AgentTools['inferenceDeadline'],
+  deadline = Date.now() + workflowDurationMs,
 ) {
-  const deadline = Date.now() + workflowDurationMs;
   function check() {
     if (Date.now() >= deadline) throw new WorkflowTimeout();
   }
@@ -682,6 +682,10 @@ export async function runAgent(
           (status === 'landing_verified' || status === 'landing_unverified')
         )
           return { status, label: verifyLabel };
+        if (status === 'sharesheet_opened') {
+          app = 'sharesheet';
+          return { status, app };
+        }
         if (status !== 'issued')
           throw new ScreenChanged('The screen changed before the action.');
         if (destination) {
@@ -771,6 +775,13 @@ export async function runAgent(
             result: await execute(decision, entry),
           };
           results.push(result);
+          if (app === 'sharesheet') {
+            const message =
+              'Android’s Sharesheet is open. Select the recipient to continue.';
+            return typeof model === 'string'
+              ? JSON.stringify([...results, { message }], null, 2)
+              : message;
+          }
           if (decision.tool !== 'start_timer') {
             entry.message.screenData = true;
             entry.message.screenGrant = grant;

@@ -225,6 +225,26 @@ test('opens a system Settings page without requiring its screen contents', async
   expect(model.mock.calls[1][1].at(-1)?.content).toContain('issued');
 });
 
+test.each(['sharesheet', 'com.android.intentresolver'])(
+  'ends a voice workflow after opening the Sharesheet via %s',
+  async nextPackage => {
+    const tools = device();
+    tools.actUi.mockResolvedValueOnce('sharesheet_opened');
+    const model = jest.fn().mockResolvedValueOnce(
+      JSON.stringify([
+        { tool: 'click', match: { label: 'Search here' }, nextPackage },
+        { tool: 'open_app', packageName: 'com.example.other' },
+      ]),
+    );
+    await expect(
+      runAgent('Share this', model, tools, { source: 'com.example.photos' }),
+    ).resolves.toContain('Select the recipient');
+    expect(tools.openApp.mock.calls).toEqual([['com.example.photos', true]]);
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(tools.closeUi).toHaveBeenCalledTimes(1);
+  },
+);
+
 test('screen tools are always advertised and explain how to turn sharing on', async () => {
   const tools = device();
   const model = decisions(

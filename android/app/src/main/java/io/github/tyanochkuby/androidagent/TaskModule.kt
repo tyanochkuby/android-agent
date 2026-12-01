@@ -301,6 +301,10 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     null
   }
 
+  override fun acceptVoiceReply(id: String, reply: String, promise: Promise) = respond(promise) {
+    VoiceTurns.acceptReply(id, context, reply).toString()
+  }
+
   override fun waitForTask(id: String, promise: Promise) = respond(promise) {
     val deadline = SystemClock.elapsedRealtime() + 5_000
     var task = checkNotNull(executor.read(id)) { "Task status is unavailable." }

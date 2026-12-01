@@ -33,32 +33,48 @@ export async function voiceTurn({
   id,
   transcript,
   screen,
+  deadline,
 }: {
   id: string;
   transcript: string;
   screen?: { grant: string; source: string };
+  deadline?: number;
 }) {
   if (received.has(id)) return;
   received.add(id);
   let text: string;
-  let failed = true;
   try {
     const run = exclusive(() => {
       const startTimer = async (seconds: number) => ({
         status: await NativeTasks.startVoiceTimer(id, seconds),
         detail: 'Sent a timer request to Clock. Check Clock for the countdown.',
       });
+      const voice = {
+        deadline,
+        acceptReply: async (reply: string) =>
+          (await NativeTasks.acceptVoiceReply(id, reply)) === 'true',
+      };
       return screen
-        ? ask(transcript.trim(), screen, turn => ({
-            ...agentTools(turn, screen.grant),
-            startTimer,
-          }))
-        : ask(transcript.trim(), false, () => ({ ...textOnly, startTimer }));
+        ? ask(
+            transcript.trim(),
+            screen,
+            turn => ({
+              ...agentTools(turn, screen.grant),
+              startTimer,
+            }),
+            voice,
+          )
+        : ask(
+            transcript.trim(),
+            false,
+            () => ({ ...textOnly, startTimer }),
+            voice,
+          );
     });
     if (run) {
       const { outcome } = await run;
-      failed = 'failure' in outcome;
-      text = 'reply' in outcome ? outcome.reply : outcome.failure;
+      if ('reply' in outcome) return;
+      text = outcome.failure;
     } else {
       text =
         'Android Agent is finishing another prompt. Try again when it is done.';
@@ -67,5 +83,5 @@ export async function voiceTurn({
     text =
       (error instanceof Error && error.message) || 'Could not save the prompt.';
   }
-  await NativeTasks.finishVoiceTurn(id, text, failed);
+  await NativeTasks.finishVoiceTurn(id, text, true);
 }
