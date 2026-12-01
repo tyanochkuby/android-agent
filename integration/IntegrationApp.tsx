@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
-import { runAgent } from '../src/agent';
-import { agentTools } from '../src/agentTools';
+import { runAgent, WorkflowTimeout } from '../src/agent';
+import { agentTools, inferenceDeadline } from '../src/agentTools';
 import NativeTasks from '../src/native/NativeTasks';
 import { openStationDirections } from './mapsWorkflow';
 import { actOn, runUiWorkflow, select } from '../src/uiWorkflow';
@@ -118,7 +118,7 @@ async function checkFixture(submitWithKeyboard: boolean) {
 }
 
 async function checkPhotos() {
-  return runUiWorkflow('io.github.tyanochkuby.uifixture', async ui => {
+  await runUiWorkflow('io.github.tyanochkuby.uifixture', async ui => {
     const control = (
       label: string,
       capability: 'clickable' | 'longClickable' = 'clickable',
@@ -155,16 +155,60 @@ async function checkPhotos() {
     const chooser = await ui.waitFor(snapshot =>
       select(snapshot, (_, index) => index === 0),
     );
-    await ui.click(chooser, 'com.example.recipient').then(
-      () => {
-        throw new Error('The Sharesheet accepted an unverified recipient.');
-      },
-      error => {
-        if (!String(error).includes('Select the recipient yourself'))
-          throw error;
-      },
-    );
+    for (const recipient of [undefined, 'com.example.recipient']) {
+      await ui.click(chooser, recipient).then(
+        () => {
+          throw new Error('The Sharesheet accepted an unverified recipient.');
+        },
+        error => {
+          if (!String(error).includes('Select the recipient yourself'))
+            throw error;
+        },
+      );
+    }
   });
+  await NativeTasks.startUi(
+    'com.android.intentresolver',
+    null,
+    false,
+    null,
+  ).then(
+    () => {
+      throw new Error('The Sharesheet was reopened as a writable session.');
+    },
+    error => {
+      if (
+        !String(error).includes(
+          'Open the Android Sharesheet from the app that is sharing',
+        )
+      )
+        throw error;
+    },
+  );
+}
+
+async function checkBackgroundDeadline() {
+  const tools = agentTools(null);
+  let opened = false;
+  try {
+    await runAgent(
+      'Open the fixture',
+      async () => {
+        if (opened) return new Promise<string>(() => {});
+        opened = true;
+        return '[{"tool":"open_app","packageName":"io.github.tyanochkuby.uifixture"}]';
+      },
+      {
+        ...tools,
+        inferenceDeadline: ms => inferenceDeadline(Math.min(ms, 3000)),
+      },
+      true,
+    );
+  } catch (error) {
+    if (error instanceof WorkflowTimeout) return;
+    throw error;
+  }
+  throw new Error('Pending inference did not expire in the background.');
 }
 
 async function checkHandoffTimeout() {
@@ -290,6 +334,10 @@ export default function IntegrationApp() {
         onPress={() => run(() => checkFixture(false))}
       />
       <Button title="Run long workflow" onPress={() => run(checkLongRun)} />
+      <Button
+        title="Run background deadline"
+        onPress={() => run(checkBackgroundDeadline)}
+      />
       <Button title="Run photo workflow" onPress={() => run(checkPhotos)} />
       <Button
         title="Run missing handoff"

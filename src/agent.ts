@@ -182,6 +182,14 @@ const readOnly = new Set<Decision['tool']>([
 // The screen moved between reading and acting, so running the same call again can succeed.
 class ScreenChanged extends Error {}
 
+export class WorkflowTimeout extends Error {
+  constructor() {
+    super(
+      'The agent ran out of time. Check the device for any actions already taken.',
+    );
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -335,6 +343,10 @@ function parseDecisions(raw: string): Decision[] | undefined {
 }
 
 export type AgentTools = {
+  inferenceDeadline?: (milliseconds: number) => {
+    expired: Promise<void>;
+    cancel: () => void;
+  };
   startTimer: (seconds: number) => Promise<unknown>;
   openSettings?: (page: SettingsPage) => Promise<string>;
   findApps?: (name: string) => Promise<unknown>;
@@ -383,33 +395,39 @@ export async function runAgent(
   const source = typeof screen === 'object' ? screen.source : undefined;
   const grant = typeof screen === 'object' ? screen.grant : undefined;
   const deadline = Date.now() + workflowDurationMs;
-  const timeoutMessage =
-    'The agent ran out of time. Check the device for any actions already taken.';
   function checkDeadline() {
     if (Date.now() >= deadline) {
-      throw new Error(timeoutMessage);
+      throw new WorkflowTimeout();
     }
   }
   async function infer(callModel: Model) {
     checkDeadline();
     const controller = new AbortController();
+    const remaining = Math.max(0, deadline - Date.now());
+    const nativeDeadline = tools.inferenceDeadline?.(remaining);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const expired =
+        nativeDeadline?.expired ??
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, remaining);
+        });
       return await Promise.race([
         callModel(
           instructions,
           input.map(message => ({ ...message })),
           controller.signal,
         ),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(new Error(timeoutMessage));
-            controller.abort();
-          }, Math.max(0, deadline - Date.now()));
+        expired.then(() => {
+          throw new WorkflowTimeout();
         }),
       ]);
+    } catch (error) {
+      controller.abort();
+      throw error;
     } finally {
       clearTimeout(timer);
+      nativeDeadline?.cancel();
     }
   }
   // The source note follows the prompt, so earlier messages stay a reusable prefix.

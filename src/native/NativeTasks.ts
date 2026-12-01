@@ -36,6 +36,8 @@ export interface Spec extends TurboModule {
     action: string | null,
   ): Promise<string>;
   stopUi(): Promise<void>;
+  waitForInferenceDeadline(id: string, milliseconds: number): Promise<void>;
+  cancelInferenceDeadline(id: string): Promise<void>;
   // "true" or "false".
   beginTypedScreenAccess(): Promise<string | null>;
   endTypedScreenAccess(grant: string): Promise<void>;

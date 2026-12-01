@@ -6,6 +6,8 @@ import { voiceTurn } from '../src/voice';
 jest.mock('../src/native/NativeTasks', () => ({
   __esModule: true,
   default: {
+    waitForInferenceDeadline: jest.fn(() => new Promise(() => {})),
+    cancelInferenceDeadline: jest.fn(async () => {}),
     readConversation: jest.fn(async () => '[]'),
     readCompletedTurns: jest.fn(async () => '[]'),
     readCheckpoint: jest.fn(async () => null),

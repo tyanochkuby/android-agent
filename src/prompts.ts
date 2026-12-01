@@ -1,4 +1,9 @@
-import { contextBudget, runAgent } from './agent';
+import {
+  contextBudget,
+  runAgent,
+  ScreenAccessEnded,
+  WorkflowTimeout,
+} from './agent';
 import type { AgentTools, Model, Screen } from './agent';
 import { chatgpt } from './chatgpt';
 import { companion, CompanionConnectionEnded } from './companion';
@@ -163,13 +168,17 @@ export async function ask(
   } catch (error) {
     compactor.report(undefined);
     // The native vault knows whether a failed refresh discarded the credentials.
-    const disconnected = config.session?.chatgpt
-      ? await chatgpt.status().then(
-          account =>
-            !account?.signedIn || account.account !== config.session?.id,
-          () => false,
-        )
-      : error instanceof CompanionConnectionEnded;
+    const disconnected =
+      !(
+        error instanceof WorkflowTimeout || error instanceof ScreenAccessEnded
+      ) &&
+      (config.session?.chatgpt
+        ? await chatgpt.status().then(
+            account =>
+              !account?.signedIn || account.account !== config.session?.id,
+            () => false,
+          )
+        : error instanceof CompanionConnectionEnded);
     if (disconnected) {
       await settings.disconnect().catch(() => {});
     }

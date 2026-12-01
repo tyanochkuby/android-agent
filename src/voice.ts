@@ -1,5 +1,5 @@
 import type { AgentTools } from './agent';
-import { agentTools } from './agentTools';
+import { agentTools, inferenceDeadline } from './agentTools';
 import NativeTasks from './native/NativeTasks';
 import { ask, exclusive } from './prompts';
 
@@ -12,6 +12,7 @@ async function refuse(): Promise<never> {
 // Voice prompts run while another app is in front, so they take no Android actions unless screen
 // sharing is on and Android granted the request its source app.
 const textOnly: AgentTools = {
+  inferenceDeadline,
   startTimer: refuse,
   openApp: refuse,
   observeUi: refuse,

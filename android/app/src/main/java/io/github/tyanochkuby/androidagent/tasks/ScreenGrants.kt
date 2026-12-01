@@ -31,7 +31,7 @@ internal object ScreenGrants {
   private val grants = java.util.concurrent.ConcurrentHashMap<String, Grant>()
 
   fun grant(source: String? = null): Grant {
-    val expiresAt = if (source == null) Long.MAX_VALUE else SystemClock.elapsedRealtime() + LIFETIME_MS
+    val expiresAt = SystemClock.elapsedRealtime() + LIFETIME_MS
     return Grant(UUID.randomUUID().toString(), source, expiresAt).also { grants[it.id] = it }
   }
 
@@ -43,6 +43,6 @@ internal object ScreenGrants {
 
   fun clear() = grants.clear()
 
-  /** Matches the voice turn timeout, so a grant never outlives its request. */
+  /** Bounds consent even if the request fails to clean up. */
   const val LIFETIME_MS = 180_000L
 }

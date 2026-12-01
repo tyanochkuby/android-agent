@@ -99,6 +99,12 @@ def main():
             "the workflow result",
             timeout=90 if scenario == "Run long workflow" else 35,
         )
+        if scenario == "Run background deadline":
+            assert any(
+                FIXTURE + "/" in line for line in
+                adb("shell", "dumpsys", "activity", "activities").splitlines()
+                if "topResumedActivity=" in line
+            ), "The fixture must still be in the foreground when inference expires."
         if scenario == "Run photo workflow":
             def resumed(component):
                 return any(

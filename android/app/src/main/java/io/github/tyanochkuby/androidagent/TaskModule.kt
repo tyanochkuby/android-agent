@@ -4,6 +4,7 @@ import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -29,6 +30,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +38,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -46,6 +49,25 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   private val conversation = application.conversation
   private val chatgpt = application.chatgpt
   private val screenshots = application.screenshots
+  private val deadlines = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+  override fun waitForInferenceDeadline(id: String, milliseconds: Double, promise: Promise) = respond(promise) {
+    require(milliseconds in 0.0..ScreenGrants.LIFETIME_MS.toDouble())
+    val cancelled = CompletableDeferred<Unit>()
+    check(id !in deadlines) { "The inference deadline is already running." }
+    deadlines[id] = cancelled
+    try {
+      withTimeoutOrNull(milliseconds.toLong()) { cancelled.await() }
+      null
+    } finally {
+      deadlines.remove(id)
+    }
+  }
+
+  override fun cancelInferenceDeadline(id: String, promise: Promise) = respond(promise) {
+    deadlines[id]?.complete(Unit)
+    null
+  }
 
   // Turns run in JavaScript, so a turn still running when this runtime starts was interrupted.
   private val recoveryLock = Mutex()
@@ -347,9 +369,15 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     taskJson.encodeToString(matches)
   }
 
+  private fun sharesheetActivity() = context.packageManager.resolveActivity(
+    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*"), null),
+    PackageManager.MATCH_SYSTEM_ONLY,
+  )?.activityInfo
+
   override fun startUi(app: String, grant: String?, attachOnly: Boolean, url: String?, promise: Promise) = respond(promise) {
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
     check(uiSession == null) { "Close the current UI session first." }
+    check(app != sharesheetActivity()?.packageName) { "Open the Android Sharesheet from the app that is sharing." }
     val observer = checkNotNull(WindowObserver.connected) { "Enable Android Agent in Accessibility settings." }
     val link = url?.let {
       val uri = Uri.parse(it)
@@ -447,9 +475,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     if (action?.startsWith("handoff:") == true) {
       val destination = action.substringAfter(':')
       require(text == null && (destination == "sharesheet" || destination == "android" || destination.matches(PACKAGE_NAME)))
-      val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*"), null)
-      val activity = context.packageManager.resolveActivity(chooser, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
-        ?.activityInfo
+      val activity = sharesheetActivity()
       check(destination != "sharesheet" || activity != null) { "Android Sharesheet is unavailable." }
       if (activity != null && (destination == "sharesheet" || destination == activity.packageName)) {
         command = "handoff:${activity.packageName}"

@@ -21,6 +21,8 @@ jest.mock('../src/native/NativeTasks', () => ({
   __esModule: true,
   default: {
     submit: jest.fn(),
+    waitForInferenceDeadline: jest.fn(() => new Promise(() => {})),
+    cancelInferenceDeadline: jest.fn(async () => {}),
     read: jest.fn(),
     resume: jest.fn(),
     cancel: jest.fn(),
@@ -425,6 +427,30 @@ describe('history without sharing', () => {
   function lastInput() {
     return JSON.parse(respond.mock.calls.at(-1)![2]);
   }
+
+  test('saves an inference timeout without waiting for native auth status', async () => {
+    await render(<App />);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    );
+    respond.mockImplementationOnce(async () => {
+      jest
+        .mocked(NativeTasks.chatgptStatus)
+        .mockImplementation(() => new Promise(() => {}));
+      return new Promise(() => {});
+    });
+    jest
+      .mocked(NativeTasks.waitForInferenceDeadline)
+      .mockResolvedValueOnce(undefined);
+
+    await ask('Hello');
+
+    expect(turns.at(-1)).toMatchObject({
+      status: 'FAILED',
+      detail: expect.stringContaining('ran out of time'),
+    });
+    expect(JSON.parse(storedSettings!).session.id).toBe('user-1');
+  });
 
   test('shows sign-in immediately when a failed refresh clears native credentials', async () => {
     await render(<App />);

@@ -2,12 +2,26 @@ import type { AgentTools, Screenshot } from './agent';
 import NativeTasks from './native/NativeTasks';
 import { tasks } from './tasks';
 
+let nextDeadline = 0;
+export const inferenceDeadline: NonNullable<
+  AgentTools['inferenceDeadline']
+> = milliseconds => {
+  const id = String(++nextDeadline);
+  return {
+    expired: NativeTasks.waitForInferenceDeadline(id, milliseconds),
+    cancel: () => {
+      NativeTasks.cancelInferenceDeadline(id).catch(() => {});
+    },
+  };
+};
+
 // Tasks submitted by these tools are linked to the conversation turn `turn`. A `grant` is the screen
 // sharing the user allowed for a voice request; without one, UI sessions need Android Agent in front.
 export const agentTools = (
   turn: string | null,
   grant: string | null = null,
 ): AgentTools => ({
+  inferenceDeadline,
   async startTimer(seconds) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     await tasks.submit(
