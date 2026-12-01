@@ -162,26 +162,15 @@ export async function ask(
     };
   } catch (error) {
     compactor.report(undefined);
-    // The native client refreshes credentials. Ordinary task or network failures
-    // leave the saved connection and its history consent intact.
-    if (
-      (!config.session?.chatgpt && error instanceof CompanionSessionChanged) ||
-      (config.session?.chatgpt &&
-        error instanceof Error &&
-        'code' in error &&
-        [
-          'signed_out',
-          'reauth_required',
-          'unauthorized',
-          'invalid_grant',
-          'invalid_refresh_token',
-          'token_expired',
-          'refresh_token_expired',
-          'refresh_token_invalidated',
-          'refresh_token_reused',
-          'plan_usage_declined',
-        ].includes(String(error.code)))
-    ) {
+    // The native vault knows whether a failed refresh discarded the credentials.
+    const disconnected = config.session?.chatgpt
+      ? await chatgpt.status().then(
+          account =>
+            !account?.signedIn || account.account !== config.session?.id,
+          () => false,
+        )
+      : error instanceof CompanionSessionChanged;
+    if (disconnected) {
       await settings.disconnect().catch(() => {});
     }
     outcome = {

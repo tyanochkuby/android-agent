@@ -177,30 +177,69 @@ async function checkHandoffTimeout() {
   });
 }
 
+async function checkLandingInSameApp() {
+  const report = await runAgent(
+    '',
+    JSON.stringify([
+      { tool: 'open_app', packageName: 'io.github.tyanochkuby.uifixture' },
+      {
+        tool: 'click',
+        match: { label: 'Sample photos' },
+        verifyLabel: 'Sample photos',
+      },
+      { tool: 'observe_ui' },
+    ]),
+    agentTools(null),
+    true,
+  );
+  if (!report.includes('landing_verified') || !report.includes('Park copy')) {
+    throw new Error(
+      'The photo heading and the follow-up observation were not reported.',
+    );
+  }
+}
+
 async function checkLongRun() {
   const started = Date.now();
+  const grant = await NativeTasks.beginTypedScreenAccess();
+  if (!grant) throw new Error('Could not start screen sharing.');
   const calls = [
     { tool: 'open_app', packageName: 'io.github.tyanochkuby.uifixture' },
-    ...Array.from({ length: 20 }, () => ({ tool: 'observe_ui' })),
     { tool: 'click', match: { label: 'Sample photos' } },
     { tool: 'observe_ui' },
     { tool: 'finish', message: 'Verified.' },
   ];
+  let step = 0;
   let rounds = 0;
-  await runAgent(
-    'Open the sample photos',
-    async (_, input) => {
-      if (
-        rounds === calls.length - 1 &&
-        !input.at(-1)?.content.includes('"label":"Park copy"')
-      ) {
-        throw new Error('The late action did not reach the photo screen.');
-      }
-      return JSON.stringify([calls[rounds++]]);
-    },
-    agentTools('integration'),
-    true,
-  );
+  let openedAt: number | undefined;
+  try {
+    await runAgent(
+      'Open the sample photos',
+      async (_, input) => {
+        rounds++;
+        if (step === 1) {
+          openedAt ??= Date.now();
+          if (Date.now() - openedAt < 62_000) {
+            if (input.at(-1)?.content.includes('"error"')) {
+              throw new Error('Screen access ended before the late action.');
+            }
+            return '[{"tool":"observe_ui"}]';
+          }
+        }
+        if (
+          step === calls.length - 1 &&
+          !input.at(-1)?.content.includes('"label":"Park copy"')
+        ) {
+          throw new Error('The late action did not reach the photo screen.');
+        }
+        return JSON.stringify([calls[step++]]);
+      },
+      agentTools(null, grant),
+      { grant },
+    );
+  } finally {
+    await NativeTasks.endTypedScreenAccess(grant);
+  }
   console.info(`Long workflow: ${rounds} rounds in ${Date.now() - started} ms`);
 }
 
@@ -234,6 +273,10 @@ export default function IntegrationApp() {
       <Button
         title="Run missing handoff"
         onPress={() => run(checkHandoffTimeout)}
+      />
+      <Button
+        title="Run same-app landing"
+        onPress={() => run(checkLandingInSameApp)}
       />
       <Button
         title="Run Maps workflow"

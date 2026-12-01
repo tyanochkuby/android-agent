@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.widget.CheckBox;
 
 import java.util.ArrayList;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.inputmethod.EditorInfo;
@@ -78,6 +79,10 @@ public class FixtureActivity extends Activity {
 
     private void showPhotos(LinearLayout screen) {
         screen.removeAllViews();
+        TextView heading = new TextView(this);
+        heading.setText("Sample photos");
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        screen.addView(heading);
         String[] labels = {"Lake", "Park", "Park copy"};
         String[] ids = {"lake", "park", "park-copy"};
         CheckBox[] tiles = new CheckBox[labels.length];

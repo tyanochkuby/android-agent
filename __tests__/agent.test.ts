@@ -300,6 +300,28 @@ test('runs edited tool JSON through the normal dispatcher', async () => {
   expect(tools.actUi).toHaveBeenCalledTimes(1);
 });
 
+test('runs the rest of a Tool Calls script after verifying a click', async () => {
+  const tools = device();
+  tools.actUi.mockResolvedValueOnce('landing_verified');
+  const script = JSON.stringify([
+    { tool: 'open_app', packageName: 'com.android.settings' },
+    {
+      tool: 'click',
+      match: { label: 'Search here' },
+      verifyLabel: 'Search here',
+    },
+    { tool: 'observe_ui' },
+  ]);
+  const results = JSON.parse(await runAgent('', script, tools, true));
+
+  expect(results.map((result: { tool: string }) => result.tool)).toEqual([
+    'open_app',
+    'click',
+    'observe_ui',
+  ]);
+  expect(tools.observeUi).toHaveBeenCalledTimes(2);
+});
+
 test('releases the foreground UI session after inference fails', async () => {
   const tools = device();
   const model = decisions({

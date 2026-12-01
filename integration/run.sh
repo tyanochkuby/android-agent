@@ -23,6 +23,7 @@ for ((attempt=0; attempt<30; attempt++)); do
     python3 integration/smoke.py "Run button search workflow"
     python3 integration/smoke.py "Run photo workflow"
     python3 integration/smoke.py "Run missing handoff"
+    python3 integration/smoke.py "Run same-app landing"
     python3 integration/smoke.py "Run long workflow"
     exit
   fi

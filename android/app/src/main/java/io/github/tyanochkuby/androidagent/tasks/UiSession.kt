@@ -50,8 +50,8 @@ internal class UiCapture(val app: String, val snapshot: UiSnapshot, val jpeg: By
 internal class UiSession(
   private val observer: WindowObserver,
   private var targetPackage: String,
-  private val expiresAt: Long = SystemClock.elapsedRealtime() + 60_000,
-  private val authorized: () -> Boolean = { true },
+  private val expiresAt: Long,
+  private val authorized: () -> Boolean,
 ) {
   private val launchDeadline = SystemClock.elapsedRealtime() + 10_000
   private data class SelectionSnapshot(val ui: UiSnapshot, val identities: List<String>, val limits: List<Int>)
@@ -265,13 +265,12 @@ internal class UiSession(
               val verified = verifyUnprotectedWindow(window) {
                 observer.activeWindowId(destination).takeIf { hasAccess() }
               }
-              check(verified && hasAccess() && observer.activeWindowId(destination) == window) {
-                "The destination window changed."
+              if (verified && hasAccess() && observer.activeWindowId(destination) == window) {
+                targetPackage = destination
+                windowId = window
+                expectedHandoff = null
+                return@withTimeoutOrNull true
               }
-              targetPackage = destination
-              windowId = window
-              expectedHandoff = null
-              return@withTimeoutOrNull true
             }
             delay(100)
           }
@@ -294,9 +293,10 @@ internal class UiSession(
       return withTimeoutOrNull(2_500) {
         while (hasAccess()) {
           val active = observer.activePackage()
-          if (active != null && active != targetPackage) {
-            if (destination == null) destination = active
-            if (active != destination || !isSystemApp(active)) return@withTimeoutOrNull "landing_unverified"
+          if (active != null) {
+            if (active != targetPackage && destination == null) destination = active
+            if (destination != null && (active != destination || !isSystemApp(active)))
+              return@withTimeoutOrNull "landing_unverified"
             val window = observer.activeWindowId(active)
             if (window != null && verifyUnprotectedWindow(window) {
                 observer.activeWindowId(active).takeIf { hasAccess() }

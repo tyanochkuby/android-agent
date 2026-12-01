@@ -364,7 +364,8 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     }
     val foreground = checkNotNull(MainActivity.foregroundSession) { "Open Android Agent first." }
     require(app.matches(PACKAGE_NAME) && app != foreground.activity.packageName) { "Choose a valid external app." }
-    val session = UiSession(observer, app) { screenAccessActive(grant) }
+    val expiresAt = access?.expiresAt ?: SystemClock.elapsedRealtime() + 60_000
+    val session = UiSession(observer, app, expiresAt) { screenAccessActive(grant) }
     uiSession = session
     try {
       check(executor.read(null)?.finished != false) { "Finish the current task first." }

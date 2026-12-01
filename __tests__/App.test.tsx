@@ -422,6 +422,30 @@ describe('history without sharing', () => {
     return JSON.parse(respond.mock.calls.at(-1)![2]);
   }
 
+  test('shows sign-in immediately when a failed refresh clears native credentials', async () => {
+    await render(<App />);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    );
+    respond.mockImplementationOnce(async () => {
+      jest
+        .mocked(NativeTasks.chatgptStatus)
+        .mockResolvedValue(
+          JSON.stringify({ account: 'user-1', signedIn: false }),
+        );
+      throw Object.assign(new Error('Invalid ID token.'), {
+        code: 'invalid_id_token',
+      });
+    });
+
+    await ask('Hello');
+
+    expect(JSON.parse(storedSettings!).session).toBeUndefined();
+    expect(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    ).toBeTruthy();
+  });
+
   beforeEach(() => {
     respond.mockReset();
     respond.mockImplementation(async (_, __, input) =>

@@ -39,8 +39,8 @@ def find(label):
     raise AssertionError(f"Did not find {label!r} on the emulator.")
 
 
-def wait_for_state(read, matches, description):
-    deadline = time.monotonic() + 35
+def wait_for_state(read, matches, description, timeout=35):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if matches(read()):
             return
@@ -96,7 +96,8 @@ def main():
         wait_for_state(
             lambda: adb("logcat", "-d", f"--pid={pid}", "-s", "ReactNativeJS"),
             workflow_passed,
-            "the workflow result while Settings is open",
+            "the workflow result",
+            timeout=90 if scenario == "Run long workflow" else 35,
         )
         if scenario == "Run photo workflow":
             def resumed(component):

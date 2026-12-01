@@ -708,8 +708,9 @@ export async function runAgent(
             failedCalls.clear();
           }
           if (
-            decision.tool === 'open_settings' ||
-            (decision.tool === 'click' && decision.verifyLabel)
+            typeof model !== 'string' &&
+            (decision.tool === 'open_settings' ||
+              (decision.tool === 'click' && decision.verifyLabel))
           )
             break;
         } catch (error) {
