@@ -10,6 +10,8 @@ import type { AgentTools, Model, Screenshot } from '../src/agent';
 function device() {
   return {
     startTimer: jest.fn<ReturnType<AgentTools['startTimer']>, [number]>(),
+    openSettings: jest.fn().mockResolvedValue('issued'),
+    findApps: jest.fn().mockResolvedValue([]),
     openApp: jest.fn().mockResolvedValue(undefined),
     observeUi: jest.fn().mockResolvedValue({
       id: 'maps-current',
@@ -109,6 +111,140 @@ test('resolves each action against a fresh snapshot', async () => {
   expect(tools.closeUi).toHaveBeenCalledTimes(1);
 });
 
+test('focuses and submits the selected editor with the expected query', async () => {
+  const tools = device();
+  const field = {
+    path: [0],
+    label: '',
+    description: null,
+    resourceId: null,
+    hint: 'Search tracks',
+    editable: true,
+    clickable: true,
+    focusable: true,
+  };
+  tools.observeUi
+    .mockResolvedValueOnce({ id: 'before-focus', elements: [field] })
+    .mockResolvedValueOnce({
+      id: 'before-submit',
+      elements: [{ ...field, focused: true, canSubmit: true }],
+    });
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.app' },
+    { tool: 'focus', match: { label: 'Search tracks' } },
+    { tool: 'submit_text', match: { focused: true }, text: 'Central' },
+    { tool: 'finish', message: 'Submitted the query.' },
+  );
+
+  await runAgent('Submit the search', model, tools, true);
+  expect(tools.actUi.mock.calls).toEqual([
+    ['before-focus', 0, 0, null, 'focus'],
+    ['before-submit', 0, 0, 'Central', 'submit_text'],
+  ]);
+});
+
+test('reads the destination after a click handoff without relaunching it', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.source' },
+    {
+      tool: 'click',
+      match: { label: 'Search here' },
+      nextPackage: 'com.example.destination',
+    },
+    { tool: 'observe_ui' },
+    { tool: 'finish', message: 'Destination observed.' },
+  );
+
+  await expect(
+    runAgent('Open the destination', model, tools, true),
+  ).resolves.toBe('Destination observed.');
+  expect(tools.openApp).toHaveBeenCalledTimes(1);
+  expect(tools.actUi).toHaveBeenCalledWith(
+    'maps-current',
+    0,
+    0,
+    null,
+    'handoff:com.example.destination',
+  );
+  expect(model.mock.calls[3][1].at(-1)?.content).toContain(
+    'com.example.destination',
+  );
+});
+
+test.each(['landing_verified', 'landing_unverified'])(
+  'reports %s after checking an Android settings page',
+  async status => {
+    const tools = device();
+    tools.actUi.mockResolvedValueOnce(status);
+    const model = decisions({
+      tool: 'open_app',
+      packageName: 'com.android.settings',
+    });
+    model.mockResolvedValueOnce(
+      JSON.stringify([
+        {
+          tool: 'click',
+          match: { label: 'Search here' },
+          verifyLabel: 'Search here',
+        },
+        { tool: 'observe_ui' },
+      ]),
+    );
+    model.mockResolvedValueOnce(
+      JSON.stringify([{ tool: 'finish', message: 'Finished.' }]),
+    );
+
+    await runAgent('Open the page', model, tools, true);
+
+    expect(tools.actUi).toHaveBeenCalledWith(
+      'maps-current',
+      0,
+      0,
+      'Search here',
+      'verify_landing:',
+    );
+    expect(model.mock.calls[2][1].at(-1)?.content).toContain(status);
+    expect(tools.openApp).toHaveBeenCalledTimes(1);
+    expect(tools.observeUi).toHaveBeenCalledTimes(1);
+  },
+);
+
+test('opens a system Settings page without requiring its screen contents', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_settings', page: 'security' },
+    {
+      tool: 'finish',
+      message: 'Sent Android the request to open Security & privacy.',
+    },
+  );
+  await runAgent('Take me to Security & privacy', model, tools, true);
+  expect(tools.openSettings).toHaveBeenCalledWith('security');
+  expect(tools.observeUi).not.toHaveBeenCalled();
+  expect(model.mock.calls[1][1].at(-1)?.content).toContain('issued');
+});
+
+test.each(['sharesheet', 'com.android.intentresolver'])(
+  'ends a voice workflow after opening the Sharesheet via %s',
+  async nextPackage => {
+    const tools = device();
+    tools.actUi.mockResolvedValueOnce('sharesheet_opened');
+    const model = jest.fn().mockResolvedValueOnce(
+      JSON.stringify([
+        { tool: 'click', match: { label: 'Search here' }, nextPackage },
+        { tool: 'open_app', packageName: 'com.example.other' },
+      ]),
+    );
+    await expect(
+      runAgent('Share this', model, tools, { source: 'com.example.photos' }),
+    ).resolves.toContain('Select the recipient');
+    expect(tools.openApp.mock.calls).toEqual([['com.example.photos', true]]);
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(tools.closeUi).toHaveBeenCalledTimes(1);
+  },
+);
+
 test('screen tools are always advertised and explain how to turn sharing on', async () => {
   const tools = device();
   const model = decisions(
@@ -122,6 +258,7 @@ test('screen tools are always advertised and explain how to turn sharing on', as
   expect(model.mock.calls[0]).toEqual([
     instructions,
     [{ role: 'user', content: 'Open Maps' }],
+    expect.any(AbortSignal),
   ]);
   expect(instructions).toContain('{"tool":"get_screen"}');
   expect(tools.openApp).not.toHaveBeenCalled();
@@ -139,10 +276,71 @@ test('rejects invalid decisions before calling native tools and bounds retries',
     .mockResolvedValue('[{"tool":"start_timer","seconds":0}]');
 
   await expect(runAgent('Set a timer', model, tools)).rejects.toThrow(
-    'tool limit',
+    'repeatedly returned invalid tool calls',
   );
-  expect(model).toHaveBeenCalledTimes(18);
+  expect(model).toHaveBeenCalledTimes(6);
   expect(tools.startTimer).not.toHaveBeenCalled();
+});
+
+test('completes a workflow after more than eighteen model rounds', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.playlist' },
+    ...Array.from({ length: 24 }, () => ({ tool: 'observe_ui' })),
+    { tool: 'finish', message: 'Done.' },
+  );
+  await expect(runAgent('Verify playlist', model, tools, true)).resolves.toBe(
+    'Done.',
+  );
+  expect(model).toHaveBeenCalledTimes(26);
+});
+
+test('opens a user-specified HTTPS link in the selected app', async () => {
+  const tools = device();
+  const packageName = 'com.example.video';
+  const url = 'https://example.com/watch?v=clip';
+  await runAgent(
+    'Open the video',
+    decisions(
+      { tool: 'open_app', packageName, url },
+      { tool: 'finish', message: 'Opened.' },
+    ),
+    tools,
+    true,
+  );
+  expect(tools.openApp).toHaveBeenCalledWith(packageName, false, url);
+});
+
+test('runs edited tool JSON through the normal dispatcher', async () => {
+  const tools = device();
+  const script = JSON.stringify([
+    { tool: 'open_app', packageName: 'com.example.playlist' },
+    { tool: 'click', match: { label: 'Search here' } },
+  ]);
+  await expect(runAgent('', script, tools, true)).resolves.toContain('issued');
+  expect(tools.actUi).toHaveBeenCalledTimes(1);
+});
+
+test('runs the rest of a Tool Calls script after verifying a click', async () => {
+  const tools = device();
+  tools.actUi.mockResolvedValueOnce('landing_verified');
+  const script = JSON.stringify([
+    { tool: 'open_app', packageName: 'com.android.settings' },
+    {
+      tool: 'click',
+      match: { label: 'Search here' },
+      verifyLabel: 'Search here',
+    },
+    { tool: 'observe_ui' },
+  ]);
+  const results = JSON.parse(await runAgent('', script, tools, true));
+
+  expect(results.map((result: { tool: string }) => result.tool)).toEqual([
+    'open_app',
+    'click',
+    'observe_ui',
+  ]);
+  expect(tools.observeUi).toHaveBeenCalledTimes(2);
 });
 
 test('releases the foreground UI session after inference fails', async () => {
@@ -170,6 +368,7 @@ test('screen sharing keeps the prompt prefix unchanged', async () => {
   expect(model.mock.calls[0]).toEqual([
     instructions,
     [...history, { role: 'user', content: 'Open Maps' }],
+    expect.any(AbortSignal),
   ]);
 });
 
@@ -330,6 +529,73 @@ test('stops after repeated failed calls', async () => {
   expect(model).toHaveBeenCalledTimes(6);
 });
 
+test('stops when successful observations alternate with a failing action', async () => {
+  const tools = device();
+  const model = decisions({
+    tool: 'open_app',
+    packageName: 'com.example.maps',
+  });
+  model.mockResolvedValue(
+    JSON.stringify([
+      { tool: 'observe_ui' },
+      { tool: 'click', match: { label: 'Missing' } },
+    ]),
+  );
+
+  await expect(runAgent('Click Missing', model, tools, true)).rejects.toThrow(
+    'repeated failed calls',
+  );
+  expect(model).toHaveBeenCalledTimes(7);
+  expect(tools.closeUi).toHaveBeenCalledTimes(1);
+});
+
+test('rejects a finish that arrives after the deadline', async () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(0);
+  const tools = device();
+  const model = decisions(
+    { tool: 'open_app', packageName: 'com.example.maps' },
+    { tool: 'observe_ui' },
+  );
+  model.mockImplementationOnce(async () => {
+    now.mockReturnValue(180_000);
+    return '[{"tool":"finish","message":"Too late."}]';
+  });
+  try {
+    await expect(runAgent('Find a place', model, tools, true)).rejects.toThrow(
+      'ran out of time',
+    );
+    expect(tools.observeUi).toHaveBeenCalledTimes(1);
+    expect(tools.closeUi).toHaveBeenCalledTimes(1);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+test('aborts pending inference and closes the UI session at the deadline', async () => {
+  jest.useFakeTimers();
+  const tools = device();
+  const model = decisions({
+    tool: 'open_app',
+    packageName: 'com.example.maps',
+  });
+  let signal: AbortSignal | undefined;
+  model.mockImplementationOnce(async (_, __, pending) => {
+    signal = pending;
+    return new Promise<string>(() => {});
+  });
+  try {
+    const outcome = runAgent('Find a place', model, tools, true);
+    await Promise.all([
+      expect(outcome).rejects.toThrow('ran out of time'),
+      jest.advanceTimersByTimeAsync(180_000),
+    ]);
+    expect(signal?.aborted).toBe(true);
+    expect(tools.closeUi).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 function shot(id: string): Screenshot {
   return { id, app: 'com.example.video', capturedAt: '2026-11-27T10:00:00Z' };
 }
@@ -339,8 +605,14 @@ test('attaches the latest screenshot only and reads kept ones by ID', async () =
   const first = shot('s-20261127-100000-aaaaaa');
   const second = shot('s-20261127-100100-bbbbbb');
   tools.captureUi
-    .mockResolvedValueOnce({ screenshot: first, snapshot: screenOf('a', 'Song') })
-    .mockResolvedValueOnce({ screenshot: second, snapshot: screenOf('b', 'Next') });
+    .mockResolvedValueOnce({
+      screenshot: first,
+      snapshot: screenOf('a', 'Song'),
+    })
+    .mockResolvedValueOnce({
+      screenshot: second,
+      snapshot: screenOf('b', 'Next'),
+    });
   tools.listScreenshots.mockResolvedValue([second, first]);
   const model = Object.assign(
     decisions(

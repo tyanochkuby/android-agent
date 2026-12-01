@@ -52,10 +52,10 @@ class ChatGPT(
   private val signInLock = Mutex()
   @Volatile private var cancelled = false
 
-  suspend fun status(): Status? {
+  suspend fun status(): Status? = lock.withLock {
     val account = vault.read()
-    val subject = account.subject ?: return null
-    return if (account.session != null || account.reauthRequired) Status(subject, account.email, account.session != null) else null
+    val subject = account.subject ?: return@withLock null
+    if (account.session != null || account.reauthRequired) Status(subject, account.email, account.session != null) else null
   }
 
   /** Opens the browser with `open`, waits for the loopback callback and connects the account. */

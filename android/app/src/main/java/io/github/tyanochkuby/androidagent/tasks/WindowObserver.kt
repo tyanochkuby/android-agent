@@ -14,7 +14,7 @@ class WindowObserver : AccessibilityService() {
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     when (event?.eventType) {
-      AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> session?.foregroundChanged(activePackage())
+      AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> session?.foregroundChanged(activePackage(), event)
       AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> session?.stop()
     }
   }
@@ -30,6 +30,11 @@ class WindowObserver : AccessibilityService() {
   internal fun activePackage(): String? {
     val root = rootInActiveWindow ?: return null
     return useNode(root) { root.packageName?.toString() }
+  }
+
+  internal fun activeWindowId(packageName: String): Int? {
+    val root = rootInActiveWindow ?: return null
+    return useNode(root) { root.windowId.takeIf { root.packageName?.toString() == packageName } }
   }
 
   internal companion object {

@@ -1,5 +1,5 @@
 import type { AgentTools } from './agent';
-import { agentTools } from './agentTools';
+import { agentTools, inferenceDeadline } from './agentTools';
 import NativeTasks from './native/NativeTasks';
 import { ask, exclusive } from './prompts';
 
@@ -12,6 +12,7 @@ async function refuse(): Promise<never> {
 // Voice prompts run while another app is in front, so they take no Android actions unless screen
 // sharing is on and Android granted the request its source app.
 const textOnly: AgentTools = {
+  inferenceDeadline,
   startTimer: refuse,
   openApp: refuse,
   observeUi: refuse,
@@ -26,34 +27,54 @@ const received = new Set<string>();
 // Headless task for one final transcript. Runs it through the same path as typed prompts and hands the
 // reply or failure back to Android. Without `screen` the prompt is text-only. With it, the agent can
 // read `screen.source`, the app the user asked from, and open other apps under the native `grant`.
-// Timers still need Android Agent in front. A repeated `id` is ignored, so a duplicate delivery never
+// A repeated `id` is ignored, so a duplicate delivery never
 // starts a second turn. Nothing is queued: a busy runtime reports busy.
 export async function voiceTurn({
   id,
   transcript,
   screen,
+  deadline,
 }: {
   id: string;
   transcript: string;
   screen?: { grant: string; source: string };
+  deadline?: number;
 }) {
   if (received.has(id)) return;
   received.add(id);
   let text: string;
-  let failed = true;
   try {
-    const run = exclusive(() =>
-      screen
-        ? ask(transcript.trim(), screen, turn => ({
-            ...agentTools(turn, screen.grant),
-            startTimer: refuse,
-          }))
-        : ask(transcript.trim(), false, () => textOnly),
-    );
+    const run = exclusive(() => {
+      const startTimer = async (seconds: number) => ({
+        status: await NativeTasks.startVoiceTimer(id, seconds),
+        detail: 'Sent a timer request to Clock. Check Clock for the countdown.',
+      });
+      const voice = {
+        deadline,
+        acceptReply: async (reply: string) =>
+          (await NativeTasks.acceptVoiceReply(id, reply)) === 'true',
+      };
+      return screen
+        ? ask(
+            transcript.trim(),
+            screen,
+            turn => ({
+              ...agentTools(turn, screen.grant),
+              startTimer,
+            }),
+            voice,
+          )
+        : ask(
+            transcript.trim(),
+            false,
+            () => ({ ...textOnly, startTimer }),
+            voice,
+          );
+    });
     if (run) {
       const { outcome } = await run;
-      failed = 'failure' in outcome;
-      text = 'reply' in outcome ? outcome.reply : outcome.failure;
+      if ('reply' in outcome) return;
+      text = outcome.failure;
     } else {
       text =
         'Android Agent is finishing another prompt. Try again when it is done.';
@@ -62,5 +83,5 @@ export async function voiceTurn({
     text =
       (error instanceof Error && error.message) || 'Could not save the prompt.';
   }
-  await NativeTasks.finishVoiceTurn(id, text, failed);
+  await NativeTasks.finishVoiceTurn(id, text, true);
 }

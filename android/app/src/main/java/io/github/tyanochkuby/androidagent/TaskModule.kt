@@ -1,8 +1,10 @@
 package io.github.tyanochkuby.androidagent
 
 import android.app.ActivityOptions
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -28,6 +30,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +38,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -45,6 +49,25 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   private val conversation = application.conversation
   private val chatgpt = application.chatgpt
   private val screenshots = application.screenshots
+  private val deadlines = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+  override fun waitForInferenceDeadline(id: String, milliseconds: Double, promise: Promise) = respond(promise) {
+    require(milliseconds in 0.0..ScreenGrants.LIFETIME_MS.toDouble())
+    val cancelled = CompletableDeferred<Unit>()
+    check(id !in deadlines) { "The inference deadline is already running." }
+    deadlines[id] = cancelled
+    try {
+      withTimeoutOrNull(milliseconds.toLong()) { cancelled.await() }
+      null
+    } finally {
+      deadlines.remove(id)
+    }
+  }
+
+  override fun cancelInferenceDeadline(id: String, promise: Promise) = respond(promise) {
+    deadlines[id]?.complete(Unit)
+    null
+  }
 
   // Turns run in JavaScript, so a turn still running when this runtime starts was interrupted.
   private val recoveryLock = Mutex()
@@ -266,9 +289,20 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       session["id"]?.jsonPrimitive?.contentOrNull == account
   }
 
+  override fun startVoiceTimer(id: String, seconds: Double, promise: Promise) = respond(promise) {
+    require(seconds in 1.0..86_400.0 && seconds % 1 == 0.0)
+    check(Build.VERSION.SDK_INT >= 36)
+    VoiceTurns.startTimer(id, context, seconds.toInt())
+    "issued"
+  }
+
   override fun finishVoiceTurn(id: String, text: String, failed: Boolean, promise: Promise) = respond(promise) {
     VoiceTurns.finish(id, text, failed)
     null
+  }
+
+  override fun acceptVoiceReply(id: String, reply: String, promise: Promise) = respond(promise) {
+    VoiceTurns.acceptReply(id, context, reply).toString()
   }
 
   override fun waitForTask(id: String, promise: Promise) = respond(promise) {
@@ -300,18 +334,70 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   private var uiSession: UiSession? = null
 
-  override fun startUi(app: String, grant: String?, attachOnly: Boolean, promise: Promise) = respond(promise) {
+  override fun openSettingsPage(page: String, grant: String?, promise: Promise) = respond(promise) {
+    val action = when (page) {
+      "security" -> Settings.ACTION_SECURITY_SETTINGS
+      "about" -> Settings.ACTION_DEVICE_INFO_SETTINGS
+      else -> error("Unknown Settings page.")
+    }
+    val intent = Intent(action)
+    val system = context.packageManager.resolveActivity(intent, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
+      ?.activityInfo ?: error("Android could not find this Settings page.")
+    intent.component = ComponentName(system.packageName, system.name)
+    check(screenAccessActive(grant)) { "Screen access for this request ended." }
+    val source = grant?.let { ScreenGrants.active(it)?.source }
+    if (source != null) {
+      val observer = checkNotNull(WindowObserver.connected) { "Enable Android Agent in Accessibility settings." }
+      observer.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } else {
+      val activity = checkNotNull(MainActivity.foregroundSession?.activity) { "Open Android Agent first." }
+      activity.startActivity(intent)
+    }
+    "issued"
+  }
+
+  override fun findApps(name: String, promise: Promise) = respond(promise) {
+    check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
+    require(name.isNotBlank() && name.length <= 80)
+    val manager = context.packageManager
+    val query = name.trim()
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val matches = manager.queryIntentActivities(launcher, 0).asSequence()
+      .map { it.loadLabel(manager).toString() to it.activityInfo.packageName }
+      .filter { (label, _) -> label.contains(query, ignoreCase = true) }
+      .distinct()
+      .sortedBy { (label, _) -> !label.equals(query, ignoreCase = true) }
+      .take(12)
+      .map { (label, packageName) -> mapOf("name" to label, "packageName" to packageName) }
+      .toList()
+    taskJson.encodeToString(matches)
+  }
+
+  private fun sharesheetActivity() = context.packageManager.resolveActivity(
+    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/*"), null),
+    PackageManager.MATCH_SYSTEM_ONLY,
+  )?.activityInfo
+
+  override fun startUi(app: String, grant: String?, attachOnly: Boolean, url: String?, promise: Promise) = respond(promise) {
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
     check(uiSession == null) { "Close the current UI session first." }
+    check(app != sharesheetActivity()?.packageName) { "Open the Android Sharesheet from the app that is sharing." }
     val observer = checkNotNull(WindowObserver.connected) { "Enable Android Agent in Accessibility settings." }
+    val link = url?.let {
+      val uri = Uri.parse(it)
+      require(!attachOnly && it.length <= 2048 && uri.scheme == "https" &&
+        !uri.host.isNullOrBlank() && uri.userInfo == null) { "Provide a valid HTTPS link." }
+      Intent(Intent.ACTION_VIEW, uri).setPackage(app)
+    }
     val access = grant?.let { checkNotNull(ScreenGrants.active(it)) { "Screen access for this request ended." } }
     if (access?.source != null) {
-      return@respond if (Build.VERSION.SDK_INT >= 36) startGrantedUi(app, access.id, attachOnly, observer)
+      return@respond if (Build.VERSION.SDK_INT >= 36) startGrantedUi(app, access.id, attachOnly, observer, link)
       else error("Screen sharing for voice requests needs Android 16.")
     }
     val foreground = checkNotNull(MainActivity.foregroundSession) { "Open Android Agent first." }
     require(app.matches(PACKAGE_NAME) && app != foreground.activity.packageName) { "Choose a valid external app." }
-    val session = UiSession(observer, app) { screenAccessActive(grant) }
+    val expiresAt = access?.expiresAt ?: SystemClock.elapsedRealtime() + 60_000
+    val session = UiSession(observer, app, expiresAt) { screenAccessActive(grant) }
     uiSession = session
     try {
       check(executor.read(null)?.finished != false) { "Finish the current task first." }
@@ -320,11 +406,13 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       }
       check(screenAccessActive(grant)) { "Screen access for this request ended." }
       val activity = foreground.activity
-      if (Build.VERSION.SDK_INT >= 33) {
+      val launch = link ?: activity.packageManager.getLaunchIntentForPackage(app)
+      if (launch != null) {
+        activity.startActivity(launch)
+      } else if (Build.VERSION.SDK_INT >= 33) {
         activity.startIntentSender(activity.packageManager.getLaunchIntentSenderForPackage(app), null, 0, 0, 0)
       } else {
-        val launch = checkNotNull(activity.packageManager.getLaunchIntentForPackage(app)) { "Install the target app first." }
-        activity.startActivity(launch)
+        throw IllegalStateException("Install the target app first.")
       }
       observer.session = session
       null
@@ -340,7 +428,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
    * Android lets start activities from the background.
    */
   @RequiresApi(36)
-  private suspend fun startGrantedUi(app: String, id: String, attachOnly: Boolean, observer: WindowObserver): String? {
+  private suspend fun startGrantedUi(app: String, id: String, attachOnly: Boolean, observer: WindowObserver, link: Intent?): String? {
     require(app.matches(PACKAGE_NAME) && app != context.packageName) { "Choose a valid external app." }
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
     check(executor.read(null)?.finished != false) { "Finish the current task first." }
@@ -350,7 +438,9 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     val session = UiSession(observer, app, grant.expiresAt) { screenAccessActive(id) }
     uiSession = session
     try {
-      if (!attachOnly && observer.activePackage() != app) {
+      if (link != null) {
+        observer.startActivity(link.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      } else if (!attachOnly && observer.activePackage() != app) {
         val options = ActivityOptions.makeBasic()
           .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS)
         observer.startIntentSender(
@@ -368,17 +458,38 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   override fun observeUi(promise: Promise) = respond(promise) {
     val session = checkNotNull(uiSession)
-    // React Native timers can pause when the target app opens.
-    delay(250)
-    check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
-    session.observe()?.let { taskJson.encodeToString(it) }
+    // Let a cold start reach the foreground even if React Native timers are paused.
+    repeat(8) {
+      delay(250)
+      check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
+      session.observe()?.let { return@respond taskJson.encodeToString(it) }
+    }
+    null
   }
 
-  override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, promise: Promise) = respond(promise) {
+  override fun actUi(snapshot: String, element: Double, witness: Double, text: String?, action: String?, promise: Promise) = respond(promise) {
+    var command = action
+    var chooserClasses = emptySet<String>()
+    if (action == "verify_landing:wallpaper") {
+      val activity = context.packageManager.resolveActivity(
+        Intent(Intent.ACTION_SET_WALLPAPER), android.content.pm.PackageManager.MATCH_SYSTEM_ONLY,
+      )?.activityInfo ?: error("Android's wallpaper picker is unavailable.")
+      command = "verify_landing:${activity.packageName}"
+    }
+    if (action?.startsWith("handoff:") == true) {
+      val destination = action.substringAfter(':')
+      require(text == null && (destination == "sharesheet" || destination == "android" || destination.matches(PACKAGE_NAME)))
+      val activity = sharesheetActivity()
+      check(destination != "sharesheet" || activity != null) { "Android Sharesheet is unavailable." }
+      if (activity != null && (destination == "sharesheet" || destination == activity.packageName)) {
+        command = "handoff:${activity.packageName}"
+        chooserClasses = setOfNotNull(activity.name, activity.targetActivity)
+      }
+    }
     require(element in 0.0..399.0 && element % 1 == 0.0)
     require(witness in 0.0..399.0 && witness % 1 == 0.0)
     check(ScreenConsent.enabled(context)) { ScreenConsent.OFF }
-    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text)
+    checkNotNull(uiSession).act(snapshot, element.toInt(), witness.toInt(), text, command, chooserClasses)
   }
 
   override fun stopUi(promise: Promise) = respond(promise) {
@@ -412,7 +523,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       } catch (error: CancellationException) {
         throw error
       } catch (error: Exception) {
-        promise.reject(if (error is ChatGPTException && error.code == "screen_sharing_off") error.code else "E_TASK", error)
+        promise.reject(if (error is ChatGPTException) error.code else "E_TASK", error)
       }
     }
   }
@@ -420,6 +531,13 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   companion object {
     private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     private const val SETTINGS = "settings"
+    internal fun hasSavedConnection(context: Context): Boolean = runCatching {
+      val saved = context.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString(SETTINGS, null)
+        ?: return false
+      !taskJson.parseToJsonElement(saved).jsonObject["session"]?.jsonObject
+        ?.get("id")?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+    }.getOrDefault(false)
+
     const val NAME = "NativeTasks"
   }
 }

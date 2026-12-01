@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AppState,
+  Keyboard,
   KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -13,7 +15,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { appLabels, tasks } from './src/tasks';
 import type { Task } from './src/tasks';
-import { contextBudget, fallbackContextTokens } from './src/agent';
+import { contextBudget, fallbackContextTokens, runAgent } from './src/agent';
 import { agentTools } from './src/agentTools';
 import { chatgpt } from './src/chatgpt';
 import type { Account, Connection } from './src/chatgpt';
@@ -35,6 +37,8 @@ import type { Settings } from './src/settings';
 const historyPage = 20;
 
 export default function App() {
+  const screenSharingSupported =
+    Platform.OS === 'android' && Number(Platform.Version) >= 34;
   const [task, setTask] = useState<Task | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(prompts.busy);
@@ -105,6 +109,19 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    async function refreshAccount() {
+      const { session: saved } = await settings.read();
+      const accountStatus = await chatgpt.status();
+      if (!active) return;
+      setAccount(accountStatus);
+      if (
+        saved?.chatgpt &&
+        (!accountStatus?.signedIn || accountStatus.account !== saved.id)
+      ) {
+        await recoverChatGPTConnection(saved.id);
+      }
+    }
+    const refreshSignIn = () => refreshAccount().catch(() => {});
     NativeTasks.speechModelStatus()
       .then(saved => active && setSpeechModel(saved))
       .catch(() => {});
@@ -116,10 +133,10 @@ export default function App() {
       .read()
       .then(saved => active && setConfig(saved))
       .catch(() => {});
-    chatgpt
-      .status()
-      .then(saved => active && setAccount(saved))
-      .catch(() => {});
+    refreshSignIn();
+    const appState = AppState.addEventListener('change', state => {
+      if (state === 'active') refreshSignIn();
+    });
     loadHistory().catch(
       () => active && setAnswer('Could not load the conversation.'),
     );
@@ -131,10 +148,7 @@ export default function App() {
       setPending(prompts.busy);
       loadHistory().catch(() => {});
       if (prompts.busy) return;
-      chatgpt
-        .status()
-        .then(saved => active && setAccount(saved))
-        .catch(() => {});
+      refreshSignIn();
       tasks
         .read()
         .then(snapshot => active && updateTask(snapshot))
@@ -143,6 +157,7 @@ export default function App() {
     });
     return () => {
       active = false;
+      appState.remove();
       unsubscribe();
       unsubscribeSettings();
     };
@@ -202,7 +217,13 @@ export default function App() {
     const live = { id: sessionId, contextWindow, chatgpt: direct };
     const compactWhenIdle = () =>
       compactor.start(signal => {
-        const model = connectedModel(pairingCode, live, undefined, signal, true);
+        const model = connectedModel(
+          pairingCode,
+          live,
+          undefined,
+          signal,
+          true,
+        );
         return conversation.compactIdle(
           async (...input) => {
             try {
@@ -345,14 +366,29 @@ export default function App() {
     });
   }
 
+  const [toolMode, setToolMode] = useState(false);
+
   function askAgent() {
     const message = prompt.trim();
+    Keyboard.dismiss();
     setAnswer('');
     setPrompt('');
     return handle(async () => {
       try {
         const grant = await NativeTasks.beginTypedScreenAccess();
         try {
+          if (toolMode) {
+            setAnswer(
+              await runAgent(
+                '',
+                message,
+                agentTools(null, grant),
+                grant ? { grant } : false,
+              ),
+            );
+            setPrompt(message);
+            return tasks.read();
+          }
           const { outcome, saved } = await ask(
             message,
             grant ? { grant } : false,
@@ -549,25 +585,29 @@ export default function App() {
                   </Text>
                 </>
               )}
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityLabel="Share screen with the agent"
-                accessibilityState={{ checked: screenSharing }}
-                // Turning it off also works mid-request and ends any open app session.
-                onPress={() =>
-                  NativeTasks.setScreenSharing(!screenSharing).then(
-                    () => setScreenSharing(!screenSharing),
-                    () => setStatus('Could not change screen sharing.'),
-                  )
-                }
-                style={[styles.secondary, screenSharing && styles.selected]}
-              >
-                <Text style={styles.label}>
-                  {screenSharing ? '☑' : '☐'} Share screen with the agent
-                </Text>
-              </Pressable>
+              {screenSharingSupported ? (
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityLabel="Share screen with the agent"
+                  accessibilityState={{ checked: screenSharing }}
+                  // Turning it off also works mid-request and ends any open app session.
+                  onPress={() =>
+                    NativeTasks.setScreenSharing(!screenSharing).then(
+                      () => setScreenSharing(!screenSharing),
+                      () => setStatus('Could not change screen sharing.'),
+                    )
+                  }
+                  style={[styles.secondary, screenSharing && styles.selected]}
+                >
+                  <Text style={styles.label}>
+                    {screenSharing ? '☑' : '☐'} Share screen with the agent
+                  </Text>
+                </Pressable>
+              ) : null}
               <Text style={styles.detail}>
-                {screenSharing
+                {!screenSharingSupported
+                  ? 'Screen sharing needs Android 14 or later.'
+                  : screenSharing
                   ? 'Typed and spoken prompts can open apps, act in them, and send their visible text and screenshots to the connected model. Screenshots the agent takes stay on this phone for later prompts, up to 24, and are deleted when you turn this off or sign out.'
                   : 'Off. The agent cannot read or act in other apps.'}
               </Text>
@@ -676,10 +716,24 @@ export default function App() {
           </ScrollView>
           {connected && (
             <View style={styles.composer}>
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityState={{ checked: toolMode }}
+                disabled={busy}
+                onPress={() => setToolMode(!toolMode)}
+              >
+                <Text style={styles.detail}>
+                  {toolMode ? 'Mode: Tool calls' : 'Mode: Chat'}
+                </Text>
+              </Pressable>
               <View style={styles.row}>
                 <TextInput
                   accessibilityLabel="Agent prompt"
-                  placeholder="What should Android do?"
+                  placeholder={
+                    toolMode
+                      ? '[{"tool":"observe_ui"}]'
+                      : 'What should Android do?'
+                  }
                   placeholderTextColor="#A4AB9B"
                   style={[styles.input, styles.grow]}
                   multiline
@@ -700,15 +754,17 @@ export default function App() {
                   <Text style={styles.buttonText}>Send</Text>
                 </Pressable>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => handle(tasks.openAccessibilitySettings)}
-              >
-                <Text style={styles.detail}>
-                  Screen sharing needs Android Agent window verification in
-                  Accessibility settings.
-                </Text>
-              </Pressable>
+              {screenSharingSupported ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => handle(tasks.openAccessibilitySettings)}
+                >
+                  <Text style={styles.detail}>
+                    Screen sharing needs Android Agent window verification in
+                    Accessibility settings.
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           )}
         </KeyboardAvoidingView>

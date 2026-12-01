@@ -99,7 +99,7 @@ internal class Screenshots(
 
   companion object {
     val ID = Regex("s-\\d{8}-\\d{6}-[a-z0-9]{6}")
-    private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+    private val PACKAGE_NAME = Regex("android|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     private const val ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
     private const val SEPARATOR = "__"
     private val UTC = TimeZone.getTimeZone("UTC")

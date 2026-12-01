@@ -66,9 +66,11 @@ In Android Agent, enter the pairing code the companion printed and tap **Check c
 
 Each model reply is an ordered list of tool calls, and the results go back to the model for the next step. A prompt gets at most one timer dispatch, because a failed call can leave the dispatch outcome unknown, and one foreground UI session. Clock works without screen sharing.
 
-Screen sharing is a persistent setting, off by default. **Share screen with the agent** in the connection panel turns it on for every later typed and spoken prompt, with no further question per prompt, until you turn it off. While it is on, the agent can open installed apps, send their visible labels and controls to the connected model, and click or type into a control that matches uniquely on the current screen. Visible labels can contain personal information. Only the latest observation of each app stays in the model context. With the setting off, the screen tools stay advertised and return a setup error.
+Screen sharing requires Android 14 or later and is off by default. **Share screen with the agent** in the connection panel turns it on for every later typed and spoken prompt, with no further question per prompt, until you turn it off. While it is on, the agent can open installed apps, send their visible labels and controls to the connected model, and click or type into a control that matches uniquely on the current screen. Visible labels can contain personal information. Only the latest observation of each app stays in the model context. With the setting off, the screen tools stay advertised and return a setup error.
 
 On Android 14 and later, `get_screen` also takes a screenshot of the app the agent is working in, but only when the model asks for one during a prompt. Screenshots of secure windows are refused. Taken screenshots stay in app-private storage for later prompts, up to 24, scoped to the signed-in account; `list_screenshots` and `read_screenshot` reach them by ID. Turning the setting off or signing out deletes them. Direct ChatGPT sign-in sends the image to the model. The companion connection is text-only and gets the visible text instead.
+
+Android Agent checks window protection before returning an observation or dispatching an action. Android exposes protection verification and accessibility actions as separate operations. A window can change after the protection check and before Android handles the action.
 
 On Android 16, the voice assistant can also use the screen. With screen sharing on, a request spoken over another app can read that app and continue in up to three other apps, for example to add tracks from a video description to a playlist. With it off, voice requests stay text-only.
 
@@ -104,7 +106,7 @@ The **Nightly Android integration** workflow runs on `main` at 02:23 UTC and can
 To run it locally, start a disposable API 36 emulator, stop any Metro server on port 8081, and put `adb` on your path. Use the emulator's ABI in the Gradle command.
 
 ```sh
-(cd android && ./gradlew :app:assembleDebug :fixture:assembleDebug -PintegrationFixture -PreactNativeArchitectures=arm64-v8a)
+(cd android && ./gradlew :app:assembleDebug :fixture:assembleDebug :fixture:assembleSecureTarget -PintegrationFixture -PreactNativeArchitectures=arm64-v8a)
 bash integration/run.sh
 ```
 

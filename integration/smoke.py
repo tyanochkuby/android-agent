@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -38,8 +39,8 @@ def find(label):
     raise AssertionError(f"Did not find {label!r} on the emulator.")
 
 
-def wait_for_state(read, matches, description):
-    deadline = time.monotonic() + 35
+def wait_for_state(read, matches, description, timeout=35):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if matches(read()):
             return
@@ -59,10 +60,12 @@ def main():
     previous = {key: adb("shell", "settings", "get", "secure", key).strip() for key in keys}
     try:
         adb("shell", "am", "force-stop", FIXTURE)
+        adb("shell", "am", "force-stop", FIXTURE + ".secure")
         adb("shell", "am", "force-stop", APP)
         settings(keys[0], "null")
         adb("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-        button = find("Run fixture workflow")
+        scenario = sys.argv[1] if len(sys.argv) > 1 else "Run fixture workflow"
+        button = find(scenario)
         settings(keys[0], SERVICE)
         settings(keys[1], "1")
         wait_for_state(
@@ -76,14 +79,15 @@ def main():
         left, top, right, bottom = map(int, re.findall(r"\d+", button.attrib["bounds"]))
         pid = adb("shell", "pidof", APP).strip()
         adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
-        wait_for_state(
-            lambda: adb("shell", "dumpsys", "activity", "activities"),
-            lambda state: any(
-                "com.android.settings/" in line
-                for line in state.splitlines() if "topResumedActivity=" in line
-            ),
-            "the Settings activity launched from the fixture",
-        )
+        if scenario == "Run fixture workflow":
+            wait_for_state(
+                lambda: adb("shell", "dumpsys", "activity", "activities"),
+                lambda state: any(
+                    "com.android.settings/" in line
+                    for line in state.splitlines() if "topResumedActivity=" in line
+                ),
+                "the Settings activity launched from the fixture",
+            )
 
         def workflow_passed(logs):
             if "ANDROID_AGENT_INTEGRATION_FAILED" in logs:
@@ -93,11 +97,31 @@ def main():
         wait_for_state(
             lambda: adb("logcat", "-d", f"--pid={pid}", "-s", "ReactNativeJS"),
             workflow_passed,
-            "the workflow result while Settings is open",
+            "the workflow result",
+            timeout=90 if scenario == "Run long workflow" else 35,
         )
+        if scenario == "Run background deadline":
+            assert any(
+                FIXTURE + "/" in line for line in
+                adb("shell", "dumpsys", "activity", "activities").splitlines()
+                if "topResumedActivity=" in line
+            ), "The fixture must still be in the foreground when inference expires."
+        if scenario == "Run photo workflow":
+            def resumed(component):
+                return any(
+                    component in line for line in
+                    adb("shell", "dumpsys", "activity", "activities").splitlines()
+                    if "topResumedActivity=" in line
+                )
+
+            wait_for_state(lambda: resumed("ChooserActivity"), bool, "Android Sharesheet")
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            wait_for_state(lambda: resumed(FIXTURE + "/"), bool, "fixture after dismissal")
+            find("Share preview: Lake, Park")
+
         adb("shell", "am", "start", "-n", f"{APP}/.MainActivity")
         find("Integration passed")
-        print("Fixture workflow passed through the React Native bridge and Accessibility.")
+        print(f"{scenario} passed through the React Native bridge and Accessibility.")
     finally:
         for key, value in previous.items():
             settings(key, value)

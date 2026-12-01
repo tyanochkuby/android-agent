@@ -1,15 +1,16 @@
 import React from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import App from '../App';
 import NativeTasks from '../src/native/NativeTasks';
 import type { TaskRequest } from '../src/tasks';
 import * as companionModule from '../src/companion';
-import { companion } from '../src/companion';
+import { companion, CompanionConnectionEnded } from '../src/companion';
 import { instructions } from '../src/agent';
 import type { Model } from '../src/agent';
 import { idleDelayMs } from '../src/idleCompaction';
 import { voiceTurn } from '../src/voice';
+import { settings } from '../src/settings';
 
 jest.mock(
   'react-native-safe-area-context',
@@ -20,6 +21,8 @@ jest.mock('../src/native/NativeTasks', () => ({
   __esModule: true,
   default: {
     submit: jest.fn(),
+    waitForInferenceDeadline: jest.fn(() => new Promise(() => {})),
+    cancelInferenceDeadline: jest.fn(async () => {}),
     read: jest.fn(),
     resume: jest.fn(),
     cancel: jest.fn(),
@@ -35,6 +38,7 @@ jest.mock('../src/native/NativeTasks', () => ({
     readSettings: jest.fn(),
     saveSettings: jest.fn(),
     finishVoiceTurn: jest.fn(),
+    acceptVoiceReply: jest.fn(async () => 'true'),
     speechModelStatus: jest.fn(async () => null),
     beginTypedScreenAccess: jest.fn(async () => null),
     screenSharing: jest.fn(async () => 'false'),
@@ -78,6 +82,7 @@ function finish(status: string, field: 'reply' | 'detail') {
 let storedSettings: string | null;
 
 beforeEach(() => {
+  jest.spyOn(Platform, 'Version', 'get').mockReturnValue(36);
   storedSettings = null;
   jest
     .mocked(NativeTasks.readSettings)
@@ -136,6 +141,21 @@ beforeEach(() => {
   jest
     .mocked(NativeTasks.failTurn)
     .mockImplementation(finish('FAILED', 'detail'));
+});
+
+afterEach(() => {
+  jest.spyOn(Platform, 'Version', 'get').mockRestore();
+});
+
+test('hides screen sharing on Android 13', async () => {
+  jest.spyOn(Platform, 'Version', 'get').mockReturnValue(33);
+  await render(<App />);
+  expect(
+    screen.queryByRole('switch', { name: 'Share screen with the agent' }),
+  ).toBeNull();
+  expect(
+    screen.getByText('Screen sharing needs Android 14 or later.'),
+  ).toBeTruthy();
 });
 
 async function connectCompanion(model: jest.Mock) {
@@ -300,9 +320,11 @@ test('starts companion sign-in and runs a prompt once plan usage is enabled', as
     expect(screen.getByText('Ready for Android tasks.')).toBeTruthy();
     expect(signIn).toHaveBeenCalledTimes(1);
     expect(check).toHaveBeenCalledTimes(1);
-    expect(model).toHaveBeenCalledWith(expect.stringContaining('get_screen'), [
-      { role: 'user', content: 'What can you do?' },
-    ]);
+    expect(model).toHaveBeenCalledWith(
+      expect.stringContaining('get_screen'),
+      [{ role: 'user', content: 'What can you do?' }],
+      expect.any(AbortSignal),
+    );
   } finally {
     bridge.mockRestore();
   }
@@ -398,9 +420,11 @@ test('pairing again keeps history local until sharing is enabled', async () => {
     );
     expect(screen.getByText('Private history')).toBeTruthy();
     await ask('New prompt');
-    expect(model).toHaveBeenLastCalledWith(expect.any(String), [
-      { role: 'user', content: 'New prompt' },
-    ]);
+    expect(model).toHaveBeenLastCalledWith(
+      expect.any(String),
+      [{ role: 'user', content: 'New prompt' }],
+      expect.any(AbortSignal),
+    );
   } finally {
     bridge.mockRestore();
   }
@@ -420,6 +444,115 @@ describe('history without sharing', () => {
   function lastInput() {
     return JSON.parse(respond.mock.calls.at(-1)![2]);
   }
+
+  test('saves an inference timeout without waiting for native auth status', async () => {
+    await render(<App />);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    );
+    respond.mockImplementationOnce(async () => {
+      jest
+        .mocked(NativeTasks.chatgptStatus)
+        .mockImplementation(() => new Promise(() => {}));
+      return new Promise(() => {});
+    });
+    jest
+      .mocked(NativeTasks.waitForInferenceDeadline)
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(undefined);
+
+    await ask('Hello');
+
+    expect(turns.at(-1)).toMatchObject({
+      status: 'FAILED',
+      detail: expect.stringContaining('ran out of time'),
+    });
+    expect(JSON.parse(storedSettings!).session.id).toBe('user-1');
+  });
+
+  test('expires foreground history compaction before starting agent inference', async () => {
+    turns = [
+      {
+        id: '1',
+        prompt: 'Earlier question',
+        reply: 'a'.repeat(46_000),
+        status: 'COMPLETED',
+        detail: null,
+        taskIds: [],
+      },
+    ];
+    await render(<App />);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    );
+    await fireEvent.press(
+      screen.getByRole('checkbox', { name: 'Share earlier conversation' }),
+    );
+    let expire = () => {};
+    jest.mocked(NativeTasks.waitForInferenceDeadline).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          expire = resolve;
+        }),
+    );
+    respond.mockImplementationOnce(async () => {
+      expire();
+      return new Promise(() => {});
+    });
+
+    await ask('Next question');
+
+    expect(lastInput().at(-1).content).toContain('Summarize the conversation');
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(turns.at(-1)).toMatchObject({
+      status: 'FAILED',
+      detail: expect.stringContaining('ran out of time'),
+    });
+  });
+
+  test('restores sign-in on load when saved direct credentials expired', async () => {
+    storedSettings = JSON.stringify({
+      pairingCode: '',
+      shareHistory: true,
+      session: { id: 'user-1', chatgpt: true, contextWindow: null },
+    });
+    jest
+      .mocked(NativeTasks.chatgptStatus)
+      .mockResolvedValue(
+        JSON.stringify({ account: 'user-1', signedIn: false }),
+      );
+
+    await render(<App />);
+
+    expect(JSON.parse(storedSettings!).session).toBeUndefined();
+    expect(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    ).toBeTruthy();
+  });
+
+  test('shows sign-in immediately when a failed refresh clears native credentials', async () => {
+    await render(<App />);
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    );
+    respond.mockImplementationOnce(async () => {
+      jest
+        .mocked(NativeTasks.chatgptStatus)
+        .mockResolvedValue(
+          JSON.stringify({ account: 'user-1', signedIn: false }),
+        );
+      throw Object.assign(new Error('Invalid ID token.'), {
+        code: 'invalid_id_token',
+      });
+    });
+
+    await ask('Hello');
+
+    expect(JSON.parse(storedSettings!).session).toBeUndefined();
+    expect(
+      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
+    ).toBeTruthy();
+  });
 
   beforeEach(() => {
     respond.mockReset();
@@ -487,7 +620,10 @@ describe('history without sharing', () => {
     await ask('My dog is Rex.');
     respond.mockRejectedValueOnce(new Error('Network down.'));
     await ask('Hello');
-    expect(JSON.parse(storedSettings!).session).toBeUndefined();
+    expect(JSON.parse(storedSettings!).session).toMatchObject({
+      chatgpt: true,
+    });
+    await act(() => settings.disconnect());
     const companionModel = jest
       .fn()
       .mockResolvedValue('[{"tool":"finish","message":"Companion reply."}]');
@@ -504,6 +640,7 @@ describe('history without sharing', () => {
     } finally {
       bridge.mockRestore();
     }
+    await act(() => settings.disconnect());
     await fireEvent.press(
       screen.getByRole('button', { name: 'Continue with ChatGPT' }),
     );
@@ -575,6 +712,7 @@ test('saves the prompt before inference and sends completed turns with a follow-
   expect(model.mock.calls[0]).toEqual([
     instructions,
     [{ role: 'user', content: 'My dog is Rex.' }],
+    expect.any(AbortSignal),
   ]);
   expect(model.mock.calls[1]).toEqual([
     instructions,
@@ -583,6 +721,7 @@ test('saves the prompt before inference and sends completed turns with a follow-
       { role: 'assistant', content: 'Nice to meet Rex.' },
       { role: 'user', content: 'What is my dog called?' },
     ],
+    expect.any(AbortSignal),
   ]);
   expect(screen.getByText('Your dog is Rex.')).toBeTruthy();
 });
@@ -709,6 +848,56 @@ test('records a failed turn and links tasks submitted for it', async () => {
   expect(screen.getAllByText('The companion did not reply.')).toHaveLength(1);
   expect(screen.getAllByText('timer: issued').length).toBeGreaterThan(0);
 });
+
+test('dispatches a manual timer without a conversation turn', async () => {
+  const timer = JSON.stringify({ states: { timer: { phase: 'ISSUED' } } });
+  submit.mockResolvedValue(timer);
+  jest.mocked(NativeTasks.waitForTask).mockResolvedValue(timer);
+  await render(<App />);
+  const bridge = await connectCompanion(jest.fn());
+  try {
+    await fireEvent.press(screen.getByRole('switch', { name: 'Mode: Chat' }));
+    await ask('[{"tool":"start_timer","seconds":60}]');
+    expect(submit).toHaveBeenCalledWith(
+      expect.stringContaining('"seconds":60'),
+      null,
+    );
+    expect(turns).toHaveLength(0);
+  } finally {
+    bridge.mockRestore();
+  }
+});
+
+test.each([
+  'Check the connection again.',
+  'Sign in with ChatGPT and allow plan usage first.',
+])(
+  'offers reconnection after a terminal companion error: %s',
+  async message => {
+    await render(<App />);
+    const model = jest.fn().mockRejectedValueOnce(new Error('Network down.'));
+    const bridge = await connectCompanion(model);
+    try {
+      await ask('First request');
+      expect(JSON.parse(storedSettings!).session.id).toBe('test-session');
+      model.mockRejectedValueOnce(new CompanionConnectionEnded(message));
+      await ask('Second request');
+      expect(JSON.parse(storedSettings!)).toMatchObject({
+        pairingCode: 'a'.repeat(32),
+        shareHistory: false,
+      });
+      expect(JSON.parse(storedSettings!).session).toBeUndefined();
+      expect(
+        screen.getByRole('button', { name: 'Check connection' }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole('button', { name: 'Sign in on companion' }),
+      ).toBeTruthy();
+    } finally {
+      bridge.mockRestore();
+    }
+  },
+);
 
 test('pages through earlier turns', async () => {
   turns = Array.from({ length: 21 }, (_, index) => ({

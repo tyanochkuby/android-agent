@@ -9,6 +9,12 @@ type Connection = {
   error?: string;
 };
 
+export class CompanionConnectionEnded extends Error {}
+
+const sessionChanged =
+  'The companion session changed. Check the connection again.';
+const planUnavailable = 'Sign in with ChatGPT and allow plan usage first.';
+
 // `onUsage` receives the input token count for each request, or undefined when unavailable.
 export function companion(
   pairingCode: string,
@@ -44,15 +50,26 @@ export function companion(
       xhr.send(body === undefined ? null : JSON.stringify(body));
     });
     if (response.status === 403)
-      throw new Error('Check the companion pairing code.');
+      throw new CompanionConnectionEnded('Check the companion pairing code.');
     const result = JSON.parse(response.responseText);
-    if (response.status < 200 || response.status >= 300)
+    if (response.status < 200 || response.status >= 300) {
+      if (
+        result.code === 'companion_session_changed' ||
+        result.error === sessionChanged
+      )
+        throw new CompanionConnectionEnded(sessionChanged);
+      if (
+        result.code === 'companion_plan_unavailable' ||
+        result.error === planUnavailable
+      )
+        throw new CompanionConnectionEnded(planUnavailable);
       throw new Error(result.error ?? 'The companion request failed.');
+    }
     return result as T;
   }
 
   function infer(liveOnly: boolean, signal?: AbortSignal): Model {
-    return async (instructions, input) => {
+    return async (instructions, input, turnSignal) => {
       const result = await request<{ text: string; inputTokens?: number }>(
         '/infer',
         'POST',
@@ -63,7 +80,7 @@ export function companion(
           input: input.map(({ role, content }) => ({ role, content })),
           liveOnly,
         },
-        signal,
+        signal ?? turnSignal,
       );
       onUsage?.(result.inputTokens);
       return result.text;

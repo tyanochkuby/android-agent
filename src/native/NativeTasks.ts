@@ -19,10 +19,13 @@ export interface Spec extends TurboModule {
   waitForTask(id: string): Promise<string>;
   resume(id: string): Promise<string>;
   cancel(id: string): Promise<string>;
+  findApps(name: string): Promise<string>;
+  openSettingsPage(page: string, grant: string | null): Promise<string>;
   startUi(
     app: string,
     grant: string | null,
     attachOnly: boolean,
+    url: string | null,
   ): Promise<void>;
   observeUi(): Promise<string | null>;
   actUi(
@@ -30,8 +33,11 @@ export interface Spec extends TurboModule {
     element: number,
     witness: number,
     text: string | null,
+    action: string | null,
   ): Promise<string>;
   stopUi(): Promise<void>;
+  waitForInferenceDeadline(id: string, milliseconds: number): Promise<void>;
+  cancelInferenceDeadline(id: string): Promise<void>;
   // "true" or "false".
   beginTypedScreenAccess(): Promise<string | null>;
   endTypedScreenAccess(grant: string): Promise<void>;
@@ -56,6 +62,8 @@ export interface Spec extends TurboModule {
     input: string,
     shareHistory: boolean,
   ): Promise<string>;
+  startVoiceTimer(id: string, seconds: number): Promise<string>;
+  acceptVoiceReply(id: string, reply: string): Promise<string>;
   finishVoiceTurn(id: string, text: string, failed: boolean): Promise<void>;
 }
 

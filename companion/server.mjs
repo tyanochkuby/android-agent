@@ -120,8 +120,11 @@ async function infer(request, signal) {
   const liveOnly = body.liveOnly === true;
   const assertSession = () => {
     if (signingIn || expectedSession !== sessionId) {
-      throw new Error(
-        'The companion session changed. Check the connection again.',
+      throw Object.assign(
+        new Error('The companion session changed. Check the connection again.'),
+        {
+          code: 'companion_session_changed',
+        },
       );
     }
   };
@@ -134,7 +137,10 @@ async function infer(request, signal) {
   }
   try {
     if (!(await chatgpt.getSession()).sharing) {
-      throw new Error('Sign in with ChatGPT and allow plan usage first.');
+      throw Object.assign(
+        new Error('Sign in with ChatGPT and allow plan usage first.'),
+        { code: 'companion_plan_unavailable' },
+      );
     }
     const { slug } = await selectModel(signal);
     // A sign-in during the awaits above must not receive history sent under the old session.
@@ -210,7 +216,12 @@ const server = createServer(async (request, response) => {
       reply(504, { error: 'ChatGPT did not finish within 45 seconds.' });
       return;
     }
-    reply(400, { error: error.message });
+    reply(400, {
+      error: error.message,
+      ...(['companion_session_changed', 'companion_plan_unavailable'].includes(
+        error.code,
+      ) && { code: error.code }),
+    });
   }
 });
 

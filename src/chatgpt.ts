@@ -45,8 +45,9 @@ export const chatgpt = {
     signal?: AbortSignal,
     shareHistory = false,
   ): Model {
-    const respond: Model = async (instructions, input) => {
-      if (signal?.aborted) throw new Error('The request was cancelled.');
+    const respond: Model = async (instructions, input, turnSignal) => {
+      const requestSignal = signal ?? turnSignal;
+      if (requestSignal?.aborted) throw new Error('The request was cancelled.');
       const result: { text: string; inputTokens: number | null } = JSON.parse(
         await NativeTasks.chatgptRespond(
           account,
@@ -55,7 +56,7 @@ export const chatgpt = {
           shareHistory,
         ),
       );
-      if (signal?.aborted) throw new Error('The request was cancelled.');
+      if (requestSignal?.aborted) throw new Error('The request was cancelled.');
       onUsage?.(result.inputTokens ?? undefined);
       return result.text;
     };
