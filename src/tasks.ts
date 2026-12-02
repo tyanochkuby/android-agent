@@ -20,7 +20,7 @@ export type TaskRequest = {
   failurePolicy?: 'FAIL_FAST' | 'CONTINUE_INDEPENDENT';
 };
 
-export type Phase =
+type Phase =
   | 'QUEUED'
   | 'RUNNING'
   | 'PAUSED'

@@ -13,7 +13,7 @@ export type Settings = {
 // The turns `owner` may always receive: completed turns after `since`, or every turn when null.
 // They were answered on that owner, so sending them back shares nothing new. Kept across a
 // reconnect of the same owner and replaced when another owner sends a prompt.
-export type HistoryScope = { owner: string; since: string | null };
+type HistoryScope = { owner: string; since: string | null };
 
 // Present while connected. With `chatgpt`, `id` is the account signed in on this phone; otherwise
 // it is a companion session. `contextWindow` is null when the model's window is unknown.

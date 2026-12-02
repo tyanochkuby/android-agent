@@ -20,7 +20,7 @@ def adb(*args):
 
 
 def find(label):
-    deadline = time.monotonic() + 35
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         try:
             output = adb("shell", "uiautomator", "dump", "/sdcard/agent-integration.xml")

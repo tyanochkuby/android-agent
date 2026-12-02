@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   javascript:
-    name: Jest and React Doctor
+    name: JavaScript checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -21,6 +21,8 @@ jobs:
           cache: npm
       - run: npm ci
         id: install
+      - run: npm run typecheck
+      - run: npm run lint
       - run: npm test -- --runInBand
       - run: npm run test:companion
       - name: React Doctor
@@ -45,6 +47,6 @@ jobs:
       - run: npm ci
       - uses: android-actions/setup-android@v3
         with:
-          packages: platforms;android-37.0 build-tools;37.0.0 ndk;27.1.12297006 cmake;3.22.1
+          packages: platforms;android-37.0 build-tools;37.0.0
       - run: ./gradlew :app:testDebugUnitTest
         working-directory: android

@@ -1,5 +1,6 @@
 module.exports = {
   preset: '@react-native/jest-preset',
+  roots: ['<rootDir>/__tests__'],
   testTimeout: 15_000,
   haste: {
     defaultPlatform: 'android',
