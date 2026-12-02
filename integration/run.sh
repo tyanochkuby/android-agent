@@ -15,11 +15,14 @@ cleanup() {
 trap cleanup EXIT
 # The app's debug server port is 8081 on the emulator.
 adb reverse tcp:8081 tcp:8081
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+# -g grants runtime permissions, so the notification prompt doesn't cover the harness.
+adb install -r -g android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r android/fixture/build/outputs/apk/debug/fixture-debug.apk
 adb install -r android/fixture/build/outputs/apk/secureTarget/fixture-secureTarget.apk
 for ((attempt=0; attempt<30; attempt++)); do
   if curl --silent --fail http://127.0.0.1:8081/status | grep -q packager-status:running; then
+    # Build the bundle before the first launch, so the app doesn't wait on a cold Metro.
+    curl --silent --fail --output /dev/null 'http://127.0.0.1:8081/index.bundle?platform=android&dev=true'
     python3 integration/smoke.py
     python3 integration/smoke.py "Run button search workflow"
     python3 integration/smoke.py "Run photo workflow"

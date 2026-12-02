@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 2 * * *'
   workflow_dispatch:
+  pull_request:
+    paths:
+      - integration/**
+      - android/fixture/**
+      - .github/workflows/nightly-integration.yml
 
 permissions:
   contents: read
@@ -27,7 +32,7 @@ jobs:
       - run: npm ci
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;27.1.12297006 cmake;3.22.1
+          packages: platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;27.1.12297006
       - run: ./gradlew :app:assembleDebug :fixture:assembleDebug :fixture:assembleSecureTarget -PintegrationFixture -PreactNativeArchitectures=x86_64
         working-directory: android
       - name: Enable emulator acceleration

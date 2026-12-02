@@ -1,5 +1,5 @@
 // Idle compaction runs only once the latest request was reported above this many input tokens.
-export const idleCompactionTokens = 200_000;
+const idleCompactionTokens = 200_000;
 // Live-connection cache hits held through 30 minutes in the warm-cache probes, but the provider
 // closed idle connections after 171 and 400 seconds, so compaction runs early.
 export const idleDelayMs = 120_000;
