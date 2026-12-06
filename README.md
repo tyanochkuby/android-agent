@@ -70,7 +70,7 @@ Set up a Google Cloud project once:
 3. In Android Agent, open **Settings** › **Google** › **Sign in with Google**, pick your account and allow Tasks access.
 4. To use Calendar or Gmail, turn on **Google Calendar** or **Gmail** in the same panel and allow the access Google asks for.
 
-A personal-mode project only works for the Google account that created it and needs no app verification. Google marks it unverified and warns about Gmail access, which you can accept for your own account. In personal mode Gmail can't send, reply or forward, so the agent writes a draft for you to send. Signing out in **Settings** revokes the access.
+A personal-mode project only works for the Google account that created it and needs no app verification. Google marks it unverified and warns about Gmail access, which you can accept for your own account. In personal mode Gmail can't send, reply or forward, so the agent writes a draft for you to send. Before the agent reads mail from outside senders or trashes mail, Google asks you to approve it in a dialog over Android Agent, so those requests need Android Agent open. Signing out in **Settings** revokes the access.
 
 ### Try it
 

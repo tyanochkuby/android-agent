@@ -14,6 +14,7 @@ import com.google.android.gms.tasks.Task
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +71,11 @@ enum class GoogleApp(val id: String, val host: String, val scopes: List<String>,
  * picked at sign-in, matched to an Android OAuth client by package name and signing key. Tasks is always on; other
  * apps add their scopes when the user turns them on.
  */
-internal class Google(context: Context) {
+/**
+ * [approve] asks the user a question from a service, such as "Google Gmail", and returns the chosen option's value,
+ * or null when they dismiss it.
+ */
+internal class Google(context: Context, private val approve: suspend (service: String, Approval) -> String?) {
   private val preferences = context.getSharedPreferences("google", Context.MODE_PRIVATE)
   private val authorization = Identity.getAuthorizationClient(context)
   private val toolLists = mutableMapOf<GoogleApp, List<JsonObject>>()
@@ -125,18 +130,18 @@ internal class Google(context: Context) {
   /** Calls one of [app]'s allowed tools and returns its result for the model. */
   suspend fun use(app: GoogleApp, name: String, arguments: JsonObject): JsonElement {
     allowed(app, listOf(name))
-    return modelResult(toolResult(app.host, call(app.host, "tools/call", buildJsonObject {
-      put("name", name)
-      put("arguments", arguments)
-    })))
+    return modelResult(toolCall(app.host, name, arguments))
   }
 
   /** Calls `tools/call` on [host], the way [GoogleTasks] reaches Tasks. */
   suspend fun callTool(host: String, tool: String, arguments: JsonObject) =
-    toolResult(host, call(host, "tools/call", buildJsonObject {
-      put("name", tool)
-      put("arguments", arguments)
-    }))["structuredContent"]?.jsonObject ?: JsonObject(emptyMap())
+    toolCall(host, tool, arguments)["structuredContent"]?.jsonObject ?: JsonObject(emptyMap())
+
+  private suspend fun toolCall(host: String, tool: String, arguments: JsonObject) = toolResult(
+    host,
+    callWithApprovals(tool, arguments, { approve(service(host), it) }) { call(host, "tools/call", it) }
+      ?: error("${service(host)} kept asking for approval. Try again."),
+  )
 
   private fun allowed(app: GoogleApp, names: List<String>) {
     check(app in apps) { "Turn on Google ${app.label} in Android Agent's Settings first." }
@@ -189,12 +194,7 @@ internal class Google(context: Context) {
   }
 
   private fun post(host: String, token: String, method: String, params: JsonObject?): Reply {
-    val body = buildJsonObject {
-      put("jsonrpc", "2.0")
-      put("id", 1)
-      put("method", method)
-      params?.let { put("params", it) }
-    }.toString()
+    val body = rpcRequest(method, params).toString()
     val connection = URL("https://$host/mcp/v1self").openConnection() as HttpURLConnection
     return try {
       connection.requestMethod = "POST"
@@ -204,6 +204,10 @@ internal class Google(context: Context) {
       connection.setRequestProperty("Authorization", "Bearer $token")
       connection.setRequestProperty("Content-Type", "application/json")
       connection.setRequestProperty("Accept", "application/json, text/event-stream")
+      // The 2026-07-28 protocol, where a call can return a question for the user. It repeats the method in headers.
+      connection.setRequestProperty("MCP-Protocol-Version", PROTOCOL)
+      connection.setRequestProperty("Mcp-Method", method)
+      params?.text("name")?.let { connection.setRequestProperty("Mcp-Name", it) }
       connection.outputStream.use { it.write(body.toByteArray()) }
       val status = connection.responseCode
       val stream = if (status in 200..299) connection.inputStream else connection.errorStream
@@ -243,6 +247,85 @@ internal class Google(context: Context) {
       apps.distinct().flatMap { app -> app.scopes.map { Scope("https://www.googleapis.com/auth/$it") } })
 
     const val TASKS_SCOPE = "https://www.googleapis.com/auth/tasks"
+  }
+}
+
+/** A question Google asks before a call runs. The user picks one of [options], pairs of value and label. */
+data class Approval(
+  val key: String,
+  val field: String,
+  val title: String,
+  val message: String,
+  val options: List<Pair<String, String>>,
+)
+
+/** The questions in an `input_required` result. Android Agent shows single-choice forms, which is what Google sends. */
+internal fun approvals(result: JsonObject): List<Approval> =
+  result["inputRequests"]?.jsonObject.orEmpty().ifEmpty { error("Google asked for input without a question.") }
+    .map { (key, request) ->
+    val params = request.jsonObject["params"]?.jsonObject
+    val (field, property) = params?.get("requestedSchema")?.jsonObject?.get("properties")?.jsonObject?.entries
+      ?.singleOrNull()
+      ?.takeIf { request.jsonObject.text("method") == "elicitation/create" && (params.text("mode") ?: "form") == "form" }
+      ?.let { it.key to it.value.jsonObject }
+      ?: error("Google asked a question Android Agent can't show.")
+    val values = property["enum"]?.jsonArray?.map { it.jsonPrimitive.content }?.takeIf { it.isNotEmpty() }
+      ?: error("Google asked a question Android Agent can't show.")
+    val labels = property["enumNames"]?.jsonArray?.map { it.jsonPrimitive.content }?.takeIf { it.size == values.size } ?: values
+    Approval(
+      key = key,
+      field = field,
+      title = property.text("title") ?: "Allow Android Agent?",
+      // Google writes the message in Markdown; only its bold marks show up in plain text.
+      message = params.text("message").orEmpty().replace("**", ""),
+      options = values.zip(labels),
+    )
+  }
+
+/** The reply to [approval]: the chosen value, or a decline when the user dismissed the question. */
+/**
+ * Calls [tool] through [send], which posts one `tools/call` with the given params and returns its result. When the
+ * server first needs the user's approval, such as to read mail from outside senders, it asks through [approve] and
+ * sends the same call again with the answers. Returns null when the server still asks after [MAX_APPROVAL_ROUNDS].
+ */
+internal suspend fun callWithApprovals(
+  tool: String,
+  arguments: JsonObject,
+  approve: suspend (Approval) -> String?,
+  send: suspend (JsonObject) -> JsonObject,
+): JsonObject? {
+  var state: JsonElement? = null
+  var answers: JsonObject? = null
+  for (round in 0..MAX_APPROVAL_ROUNDS) {
+    val result = send(buildJsonObject {
+      put("name", tool)
+      put("arguments", arguments)
+      state?.let { put("requestState", it) }
+      answers?.let { put("inputResponses", it) }
+    })
+    if (result.text("resultType") != "input_required") return result
+    if (round == MAX_APPROVAL_ROUNDS) break
+    state = result["requestState"]
+    answers = JsonObject(approvals(result).associate { it.key to answer(it, approve(it)) })
+  }
+  return null
+}
+
+/** A JSON-RPC request for [method], with the client metadata every 2026-07-28 request carries. */
+internal fun rpcRequest(method: String, params: JsonObject?) = buildJsonObject {
+  put("jsonrpc", "2.0")
+  put("id", requestIds.incrementAndGet())
+  put("method", method)
+  put("params", JsonObject((params ?: JsonObject(emptyMap())) + ("_meta" to CLIENT)))
+}
+
+/** The user's [choice], or a cancel when they dismissed the question. */
+internal fun answer(approval: Approval, choice: String?) = buildJsonObject {
+  if (choice == null) {
+    put("action", "cancel")
+  } else {
+    put("action", "accept")
+    putJsonObject("content") { put(approval.field, choice) }
   }
 }
 
@@ -313,6 +396,23 @@ internal fun modelResult(result: JsonObject): JsonElement {
 }
 
 private const val MAX_RESULT_CHARS = 24_000
+private const val MAX_APPROVAL_ROUNDS = 4
+private const val PROTOCOL = "2026-07-28"
+
+// The protocol wants a new ID when a call is sent again with answers.
+private val requestIds = AtomicLong()
+
+// Sent with every request: the protocol has no session, and form questions are what Android Agent can show.
+private val CLIENT = buildJsonObject {
+  put("io.modelcontextprotocol/protocolVersion", PROTOCOL)
+  putJsonObject("io.modelcontextprotocol/clientInfo") {
+    put("name", "Android Agent")
+    put("version", "1")
+  }
+  putJsonObject("io.modelcontextprotocol/clientCapabilities") {
+    putJsonObject("elicitation") { putJsonObject("form") {} }
+  }
+}
 
 internal fun JsonObject.text(key: String) = get(key)?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotEmpty)
 
