@@ -105,18 +105,43 @@ test('caps a page near 12,000 bytes, counting non-Latin text by its UTF-8 size',
   expect(page).toMatch(/Read them with "after":"1".$/);
 });
 
-test('cuts a turn longer than a page short', async () => {
+// The bytes a page adds to the request once it is a tool result.
+const resultBytes = (page: string) =>
+  requestSize([
+    { role: 'user', content: JSON.stringify({ toolResults: [page] }) },
+  ]).bytes -
+  requestSize([{ role: 'user', content: '{"toolResults":[]}' }]).bytes;
+
+test.each([
+  ['non-Latin text', '字'],
+  ['backslashes', '\\'],
+  ['control characters', '\u001b'],
+])(
+  'keeps a page of %s within about 12,000 bytes as a tool result',
+  async (_, character) => {
+    jest
+      .mocked(NativeTasks.readSessionTurns)
+      .mockResolvedValue(
+        JSON.stringify([
+          turn(1, character.repeat(2_000), character.repeat(2_000)),
+          turn(2, character.repeat(2_000), character.repeat(2_000)),
+        ]),
+      );
+
+    const page = await readSession('812');
+
+    expect(resultBytes(page)).toBeLessThan(12_300);
+  },
+);
+
+test('finds the match for the snippet the way the phone matched it', async () => {
   jest
-    .mocked(NativeTasks.readSessionTurns)
-    .mockResolvedValue(JSON.stringify([turn(1, '字'.repeat(5_000), 'Done.')]));
+    .mocked(NativeTasks.searchTurns)
+    .mockResolvedValue(
+      JSON.stringify([turn(815, `${'a'.repeat(200)} ΟΣ`, 'Ok.')]),
+    );
 
-  const page = await readSession('812');
-
-  expect(page).toContain('…');
-  expect(
-    requestSize([{ role: 'user', content: page }]).bytes -
-      requestSize([]).bytes,
-  ).toBeLessThan(12_200);
+  expect(await searchHistory('σ')).toContain(`…${'a'.repeat(58)} ΟΣ`);
 });
 
 test('shows each match with its session, time and text around the first word found', async () => {

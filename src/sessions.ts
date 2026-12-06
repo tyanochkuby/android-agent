@@ -13,8 +13,11 @@ const startTime = (startedAt?: number | null) =>
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 
-const bytes = (text: string) =>
-  requestSize([{ role: 'user', content: text }]).bytes - requestSize([]).bytes;
+// The bytes `text` adds to a request as a tool result, which is encoded twice: into the tool
+// results message, then into the request.
+const resultBytes = (text: string) =>
+  requestSize([{ role: 'user', content: JSON.stringify(text) }]).bytes -
+  requestSize([]).bytes;
 
 // The user message listing the newest sessions before the current one, or none. It changes only
 // when a session starts, so it keeps the cached prompt prefix stable within a session.
@@ -54,10 +57,12 @@ export async function readSession(id: string, after?: string) {
     const text = `${startTime(turn.startedAt)}\nUser: ${turn.prompt}\nAgent: ${
       turn.reply ?? ''
     }`;
-    const size = bytes(text);
+    const size = resultBytes(text);
     if (shown.length && length + size > pageBytes) break;
-    // Three bytes per UTF-16 unit at most, so this cut always fits.
-    shown.push(size > pageBytes ? `${text.slice(0, pageBytes / 3)}…` : text);
+    // Encoded twice, a UTF-16 unit takes at most seven bytes, so this cut always fits.
+    shown.push(
+      size > pageBytes ? `${text.slice(0, Math.floor(pageBytes / 7))}…` : text,
+    );
     length += size;
     last = turn.id;
   }
@@ -91,9 +96,15 @@ export async function searchHistory(query: string) {
 // About 160 characters of `text` from shortly before the first term it contains, or from its start.
 function snippet(text: string, terms: string[]) {
   const line = flat(text);
-  const lower = line.toLowerCase();
+  // Unicode case folding finds what the phone's search matched, such as "σ" in "ΟΣ".
   const at = Math.min(
-    ...terms.map(term => lower.indexOf(term)).filter(index => index >= 0),
+    ...terms
+      .map(term =>
+        line.search(
+          new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu'),
+        ),
+      )
+      .filter(index => index >= 0),
   );
   const start = Number.isFinite(at) ? Math.max(0, at - 60) : 0;
   const end = start + 160;
