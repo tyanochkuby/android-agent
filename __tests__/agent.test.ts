@@ -195,6 +195,12 @@ test('rejects Google tools the agent may not use', async () => {
       name: 'delete_event',
       arguments: { eventId: 'e1' },
     },
+    {
+      tool: 'google',
+      app: 'gmail',
+      name: 'create_filter',
+      arguments: { criteria: {} },
+    },
     { tool: 'load_tools', app: 'drive', names: ['search_files'] },
     { tool: 'finish', message: 'Sorry.' },
   );

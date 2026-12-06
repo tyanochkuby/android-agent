@@ -46,6 +46,29 @@ export const googleApps = {
     'update_event',
     'respond_to_event',
   ],
+  gmail: [
+    'search_threads',
+    'get_thread',
+    'get_message',
+    'list_labels',
+    'list_drafts',
+    'get_draft',
+    'create_draft',
+    'update_draft',
+    'label_thread',
+    'unlabel_thread',
+    'label_message',
+    'unlabel_message',
+    'update_message_labels',
+    'trash_thread',
+    'untrash_thread',
+    'trash_message',
+    'untrash_message',
+    'mark_thread_spam',
+    'unmark_thread_spam',
+    'mark_message_spam',
+    'unmark_message_spam',
+  ],
 };
 export type GoogleApp = keyof typeof googleApps;
 
@@ -118,7 +141,10 @@ const toolGroups = {
 {"tool":"list_tasks"} lists open Google Tasks with their IDs, dates and times. Add "completed":true to include finished ones.
 {"tool":"complete_task","id":"..."} marks one Google Task done.`,
   google: `Other Google apps work once the user turns them on in Settings. Load the descriptions and input schemas of the tools you need with {"tool":"load_tools","app":"calendar","names":["list_events"]}, then call one with {"tool":"google","app":"calendar","name":"list_events","arguments":{...}}. Loaded tools stay available for the rest of the request.
-calendar: ${googleApps.calendar.join(', ')}`,
+calendar: ${googleApps.calendar.join(', ')}
+gmail: ${googleApps.gmail.join(
+    ', ',
+  )}. Gmail can't send mail. Offer a draft, which the user sends from Gmail.`,
 };
 
 const protocol = `Return a JSON array of one to eight tool calls. Calls run in order.

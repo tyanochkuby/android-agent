@@ -46,6 +46,17 @@ enum class GoogleApp(val id: String, val host: String, val scopes: List<String>,
       "list_calendars", "list_events", "search_events", "get_event", "suggest_time", "create_event", "update_event",
       "respond_to_event",
     ),
+  ),
+  // Filters and label settings are standing rules, so the agent doesn't get them.
+  GMAIL(
+    "gmail", "gmailmcp.googleapis.com",
+    listOf("gmail.readonly", "gmail.compose", "gmail.modify"),
+    setOf(
+      "search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft", "create_draft",
+      "update_draft", "label_thread", "unlabel_thread", "label_message", "unlabel_message", "update_message_labels",
+      "trash_thread", "untrash_thread", "trash_message", "untrash_message", "mark_thread_spam", "unmark_thread_spam",
+      "mark_message_spam", "unmark_message_spam",
+    ),
   );
 
   companion object {
