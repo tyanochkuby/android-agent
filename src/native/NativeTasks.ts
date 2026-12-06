@@ -67,6 +67,19 @@ export interface Spec extends TurboModule {
   startTimer(seconds: number, label: string | null): Promise<string>;
   listTimers(): Promise<string>;
   cancelTimer(id: string): Promise<string>;
+  // The signed-in Google account's email, or null.
+  googleAccount(): Promise<string | null>;
+  googleSignIn(): Promise<string>;
+  googleSignOut(): Promise<void>;
+  // Each resolves a Google Task, or a list of them, as JSON. date is YYYY-MM-DD and time HH:MM.
+  addGoogleTask(
+    title: string,
+    notes: string | null,
+    date: string | null,
+    time: string | null,
+  ): Promise<string>;
+  listGoogleTasks(completed: boolean): Promise<string>;
+  completeGoogleTask(id: string): Promise<string>;
   acceptVoiceReply(id: string, reply: string): Promise<string>;
   finishVoiceTurn(id: string, text: string, failed: boolean): Promise<void>;
 }

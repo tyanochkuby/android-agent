@@ -21,6 +21,13 @@ jest.mock('../src/native/NativeTasks', () => ({
     startTimer: jest.fn(async () =>
       JSON.stringify({ id: 't-abcdef', label: null, seconds: 1800, endsAt: 0 }),
     ),
+    addGoogleTask: jest.fn(async () =>
+      JSON.stringify({
+        id: 'jqlQa9rGhNLD87b0',
+        title: 'Call mom',
+        completed: false,
+      }),
+    ),
     chatgptStatus: jest.fn(async () => null),
     chatgptSignIn: jest.fn(),
     chatgptCancelSignIn: jest.fn(),
@@ -98,6 +105,29 @@ test('starts a spoken timer without screen sharing', async () => {
   );
 });
 
+test('adds a spoken reminder to Google Tasks without screen sharing', async () => {
+  model
+    .mockResolvedValueOnce(
+      '[{"tool":"add_task","title":"Call mom","date":"2026-12-07","time":"17:00"}]',
+    )
+    .mockResolvedValueOnce(
+      '[{"tool":"finish","message":"I will remind you at 5."}]',
+    );
+
+  await voiceTurn({
+    id: 'voice-reminder',
+    transcript: 'Remind me to call mom at 5 tomorrow.',
+  });
+
+  expect(NativeTasks.addGoogleTask).toHaveBeenCalledWith(
+    'Call mom',
+    null,
+    '2026-12-07',
+    '17:00',
+  );
+  expect(JSON.stringify(model.mock.calls[1][1])).toContain('jqlQa9rGhNLD87b0');
+});
+
 test('records a failed turn while signed out', async () => {
   jest
     .mocked(NativeTasks.readSettings)
@@ -168,7 +198,8 @@ test('answers on the ChatGPT account signed in on the phone', async () => {
   expect(NativeTasks.chatgptRespond).toHaveBeenCalledWith(
     'user-1',
     expect.any(String),
-    expect.stringContaining('"content":"Hello"'),
+    // Voice prompts carry the local time too.
+    expect.stringMatching(/"content":"Hello\\n\\nLocal time: \w+day \d{4}-/),
     false,
   );
   expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledWith(

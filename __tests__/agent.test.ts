@@ -2,16 +2,20 @@ import {
   contextBudget,
   fallbackContextTokens,
   instructions,
+  localTime,
   requestSize,
   runAgent,
 } from '../src/agent';
-import type { AgentTools, Model, Screenshot } from '../src/agent';
+import type { AgentTools, Model, NewTask, Screenshot } from '../src/agent';
 
 function device() {
   return {
     setTimer: jest.fn<ReturnType<AgentTools['setTimer']>, [number, string?]>(),
     listTimers: jest.fn<ReturnType<AgentTools['listTimers']>, []>(),
     cancelTimer: jest.fn<ReturnType<AgentTools['cancelTimer']>, [string]>(),
+    addTask: jest.fn<ReturnType<AgentTools['addTask']>, [NewTask]>(),
+    listTasks: jest.fn<ReturnType<AgentTools['listTasks']>, [boolean]>(),
+    completeTask: jest.fn<ReturnType<AgentTools['completeTask']>, [string]>(),
     openSettings: jest.fn().mockResolvedValue('issued'),
     findApps: jest.fn().mockResolvedValue([]),
     openApp: jest.fn().mockResolvedValue(undefined),
@@ -78,6 +82,75 @@ test('sets, lists and cancels timers with screen sharing off', async () => {
     'Turn on Share screen with the agent',
   );
   expect(tools.observeUi).not.toHaveBeenCalled();
+});
+
+test('adds, lists and completes Google Tasks with screen sharing off', async () => {
+  const tools = device();
+  const call = {
+    id: 'jqlQa9rGhNLD87b0',
+    title: 'Call mom',
+    date: '2026-12-07',
+    time: '17:00',
+    completed: false,
+  };
+  tools.addTask.mockResolvedValue(call);
+  tools.listTasks.mockResolvedValue([call]);
+  tools.completeTask.mockResolvedValue({ ...call, completed: true });
+  const model = jest
+    .fn<ReturnType<Model>, Parameters<Model>>()
+    .mockResolvedValueOnce(
+      JSON.stringify([
+        {
+          tool: 'add_task',
+          title: ' Call mom ',
+          date: '2026-12-07',
+          time: '17:00',
+        },
+        { tool: 'list_tasks', completed: true },
+        { tool: 'complete_task', id: 'jqlQa9rGhNLD87b0' },
+      ]),
+    )
+    .mockResolvedValueOnce('[{"tool":"finish","message":"Done."}]');
+
+  await expect(
+    runAgent('Remind me, then mark it done', model, tools),
+  ).resolves.toBe('Done.');
+  expect(tools.addTask).toHaveBeenCalledWith({
+    title: 'Call mom',
+    date: '2026-12-07',
+    time: '17:00',
+  });
+  expect(tools.listTasks).toHaveBeenCalledWith(true);
+  expect(tools.completeTask).toHaveBeenCalledWith('jqlQa9rGhNLD87b0');
+  expect(tools.observeUi).not.toHaveBeenCalled();
+});
+
+test('rejects a task time without a date', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'add_task', title: 'Call mom', time: '17:00' },
+    { tool: 'finish', message: 'Sorry.' },
+  );
+
+  await runAgent('Remind me at 5', model, tools);
+
+  expect(tools.addTask).not.toHaveBeenCalled();
+});
+
+test('gives the model the local date and time with the prompt', async () => {
+  const model = decisions({ tool: 'finish', message: 'Hi.' });
+
+  await runAgent('Hello', model, {
+    ...device(),
+    localTime: () => 'Sunday 2026-12-06 07:05',
+  });
+
+  expect(model.mock.calls[0][1][0].content).toMatch(
+    /^Hello\n\nLocal time: [A-Z][a-z]+day \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+  );
+  expect(localTime(new Date(2026, 11, 6, 7, 5))).toBe(
+    'Sunday 2026-12-06 07:05',
+  );
 });
 
 test('resolves each action against a fresh snapshot', async () => {

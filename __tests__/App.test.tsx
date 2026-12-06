@@ -17,6 +17,18 @@ jest.mock(
   () => require('react-native-safe-area-context/jest/mock').default,
 );
 
+// These tests compare exact model input, so the prompt goes without the local time.
+jest.mock('../src/agentTools', () => {
+  const actual = jest.requireActual('../src/agentTools');
+  return {
+    ...actual,
+    clock: {},
+    agentTools: (...args: Parameters<typeof actual.agentTools>) => ({
+      ...actual.agentTools(...args),
+      localTime: undefined,
+    }),
+  };
+});
 jest.mock('../src/native/NativeTasks', () => ({
   __esModule: true,
   default: {
@@ -28,6 +40,9 @@ jest.mock('../src/native/NativeTasks', () => ({
     cancel: jest.fn(),
     openAccessibilitySettings: jest.fn(),
     isAppControlOn: jest.fn(async () => true),
+    googleAccount: jest.fn(async () => null),
+    googleSignIn: jest.fn(),
+    googleSignOut: jest.fn(),
     startTimer: jest.fn(),
     readConversation: jest.fn(),
     readCompletedTurns: jest.fn(),
@@ -466,6 +481,39 @@ test('pairing again keeps history local until sharing is enabled', async () => {
   } finally {
     bridge.mockRestore();
   }
+});
+
+test('signs in to Google Tasks from Settings and signs out', async () => {
+  jest.mocked(NativeTasks.googleSignIn).mockResolvedValueOnce('me@gmail.com');
+  await render(<App />);
+  await openSettings();
+
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Sign in with Google' }),
+  );
+  expect(screen.getByText(/^Signed in as me@gmail.com\./)).toBeTruthy();
+
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Sign out of Google' }),
+  );
+  expect(NativeTasks.googleSignOut).toHaveBeenCalled();
+  expect(
+    screen.getByRole('button', { name: 'Sign in with Google' }),
+  ).toBeTruthy();
+});
+
+test('shows why Google sign-in failed', async () => {
+  jest
+    .mocked(NativeTasks.googleSignIn)
+    .mockRejectedValueOnce(new Error('Google sign-in was cancelled.'));
+  await render(<App />);
+  await openSettings();
+
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Sign in with Google' }),
+  );
+
+  expect(screen.getByText('Google sign-in was cancelled.')).toBeTruthy();
 });
 
 describe('history without sharing', () => {

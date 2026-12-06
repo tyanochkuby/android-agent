@@ -26,10 +26,20 @@ type Selector = {
   editable?: boolean;
 };
 type SettingsPage = 'security' | 'about';
+// date is YYYY-MM-DD and time HH:MM in the phone's time zone; time needs date.
+export type NewTask = {
+  title: string;
+  notes?: string;
+  date?: string;
+  time?: string;
+};
 type Decision =
   | { tool: 'set_timer'; seconds: number; label?: string }
   | { tool: 'list_timers' }
   | { tool: 'cancel_timer'; id: string }
+  | { tool: 'add_task'; task: NewTask }
+  | { tool: 'list_tasks'; completed?: true }
+  | { tool: 'complete_task'; id: string }
   | { tool: 'open_settings'; page: SettingsPage }
   | { tool: 'find_apps'; name: string }
   | { tool: 'open_app'; packageName: string; url?: string }
@@ -76,11 +86,19 @@ Use nextPackage:"sharesheet" when clicking Share to open Android’s chooser. Th
 To verify a page opened, add "verifyLabel":"Page title" to click. The current app is expected unless you set verifyPackage to a system app package. For Wallpaper & style use "verifyPackage":"wallpaper". Wait for landing_verified. If you get issued, observe the current page.
 Match one control by exact label, description, or resourceId. Editable labels show hints. Use editable:false to distinguish buttons from fields. Use {"focused":true} for an unlabeled focused editor. Keyboard submit needs canSubmit on the focused editor and its exact text. Otherwise click a visible Search button. Observe the outcome after dispatch. Change the action or screen before retrying a failure.`;
 
+// Tools grouped by what they reach, so a group can later be loaded on demand instead of listed here.
+const toolGroups = {
+  timers: `{"tool":"set_timer","seconds":300,"label":"Pasta"} starts a timer that rings with a notification. label is optional.
+{"tool":"list_timers"} lists running timers with their IDs and remaining seconds.
+{"tool":"cancel_timer","id":"t-a1b2c3"} cancels one running timer.`,
+  googleTasks: `{"tool":"add_task","title":"Call mom","date":"2026-12-24","time":"17:00"} adds a task to the user's Google Tasks. With a date and time, Google notifies the user then, so use it for reminders. notes, date and time are optional; time needs date. Use the local time given with the request.
+{"tool":"list_tasks"} lists open Google Tasks with their IDs, dates and times. Add "completed":true to include finished ones.
+{"tool":"complete_task","id":"..."} marks one Google Task done.`,
+};
+
 const protocol = `Return a JSON array of one to eight tool calls. Calls run in order.
 Execution stops at an error or unavailable screen. Use the returned results to continue.
-{"tool":"set_timer","seconds":300,"label":"Pasta"} starts a timer that rings with a notification. label is optional.
-{"tool":"list_timers"} lists running timers with their IDs and remaining seconds.
-{"tool":"cancel_timer","id":"t-a1b2c3"} cancels one running timer.
+${Object.values(toolGroups).join('\n')}
 {"tool":"finish","message":"..."} ends the task and returns a reply. Place it in its own response.`;
 
 // Identical for every request, so it starts a reusable prompt prefix.
@@ -168,6 +186,9 @@ const sharingOff =
   'Screen sharing is off. Turn on Share screen with the agent in Android Agent first.';
 const screenshotId = /^s-\d{8}-\d{6}-[a-z0-9]{6}$/;
 const timerId = /^t-[a-z0-9]{6}$/;
+const googleTaskId = /^[\w-]{1,100}$/;
+const isoDate = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const clockTime = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 // Reading the screen between failed attempts does not reset the failure count.
 const maxFailures = 6;
@@ -178,6 +199,7 @@ const omitted = 'Earlier observation omitted.';
 // Calls that leave the screen as it was.
 const readOnly = new Set<Decision['tool']>([
   'list_timers',
+  'list_tasks',
   'find_apps',
   'observe_ui',
   'get_screen',
@@ -190,6 +212,9 @@ const offScreen = new Set<Decision['tool']>([
   'set_timer',
   'list_timers',
   'cancel_timer',
+  'add_task',
+  'list_tasks',
+  'complete_task',
 ]);
 
 // The screen moved between reading and acting, so running the same call again can succeed.
@@ -230,6 +255,30 @@ function parseSelector(value: unknown): Selector {
   return match;
 }
 
+function newTask({
+  title,
+  notes,
+  date,
+  time,
+}: Record<string, unknown>): NewTask | undefined {
+  if (typeof title !== 'string' || !title.trim() || title.length > 1024) return;
+  if (notes !== undefined && (typeof notes !== 'string' || notes.length > 8192))
+    return;
+  if (date !== undefined && (typeof date !== 'string' || !isoDate.test(date)))
+    return;
+  if (
+    time !== undefined &&
+    (typeof time !== 'string' || !clockTime.test(time) || date === undefined)
+  )
+    return;
+  return {
+    title: title.trim(),
+    ...(notes && { notes }),
+    ...(date && { date }),
+    ...(time && { time }),
+  };
+}
+
 function parseDecision(value: unknown): Decision {
   if (!isRecord(value)) throw new Error('Invalid model decision.');
   const { tool, seconds, label, packageName, match, text, message, id } = value;
@@ -245,6 +294,19 @@ function parseDecision(value: unknown): Decision {
       return { tool };
     case 'cancel_timer':
       if (typeof id === 'string' && timerId.test(id)) return { tool, id };
+      break;
+    case 'add_task': {
+      const task = newTask(value);
+      if (task) return { tool, task };
+      break;
+    }
+    case 'list_tasks':
+      if (value.completed === true) return { tool, completed: true };
+      if (value.completed === undefined || value.completed === false)
+        return { tool };
+      break;
+    case 'complete_task':
+      if (typeof id === 'string' && googleTaskId.test(id)) return { tool, id };
       break;
     case 'open_settings':
       if (value.page === 'security' || value.page === 'about')
@@ -372,6 +434,11 @@ export type AgentTools = {
   setTimer: (seconds: number, label?: string) => Promise<unknown>;
   listTimers: () => Promise<unknown[]>;
   cancelTimer: (id: string) => Promise<unknown>;
+  // The phone's local date and time, which the model needs to resolve "tomorrow" or "at 5".
+  localTime?: () => string;
+  addTask: (task: NewTask) => Promise<unknown>;
+  listTasks: (completed: boolean) => Promise<unknown[]>;
+  completeTask: (id: string) => Promise<unknown>;
   openSettings?: (page: SettingsPage) => Promise<string>;
   findApps?: (name: string) => Promise<unknown>;
   openApp: (
@@ -450,6 +517,23 @@ export function createWorkflowDeadline(
   return { check, run };
 }
 
+const weekdays = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+
+export function localTime(now: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${weekdays[now.getDay()]} ${now.getFullYear()}-${pad(
+    now.getMonth() + 1,
+  )}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
 export async function runAgent(
   prompt: string,
   model: Model | string,
@@ -465,7 +549,14 @@ export async function runAgent(
   // The source note follows the prompt, so earlier messages stay a reusable prefix.
   const input: Message[] = [
     ...history,
-    { role: 'user', content: prompt },
+    // The local time goes only with the current prompt. Later requests repeat the prompt without it, which
+    // costs the cache one turn but saves a model call to read the time.
+    {
+      role: 'user',
+      content: tools.localTime
+        ? `${prompt}\n\nLocal time: ${tools.localTime()}`
+        : prompt,
+    },
     ...(source
       ? [
           {
@@ -589,6 +680,12 @@ export async function runAgent(
         return { timers: await tools.listTimers() };
       case 'cancel_timer':
         return tools.cancelTimer(decision.id);
+      case 'add_task':
+        return tools.addTask(decision.task);
+      case 'list_tasks':
+        return { tasks: await tools.listTasks(decision.completed === true) };
+      case 'complete_task':
+        return tools.completeTask(decision.id);
       case 'find_apps':
         requireScreen();
         if (!tools.findApps) throw new Error('App lookup is unavailable.');

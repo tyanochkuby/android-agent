@@ -37,6 +37,20 @@ Task journals from earlier builds can hold Clock timer steps. They read as absen
 
 Google Play limits `USE_EXACT_ALARM` to apps whose core function is an alarm clock or calendar. A Play build would need `SCHEDULE_EXACT_ALARM` with its runtime grant instead.
 
+## Google Tasks
+
+Reminders and to-dos live in the user's Google Tasks rather than in Android Agent, so they show in Google's apps and notify on every signed-in device. Android Agent only owns state that no service holds for it, like timers and its conversation.
+
+`GoogleTasks` calls Google's Tasks MCP server at `tasksmcp.googleapis.com/mcp/v1self`. The server is stateless: each tool call is one JSON-RPC `tools/call` POST, with no session handshake and no project header. The agent's `add_task`, `list_tasks` and `complete_task` map to the server's `create_task`, `list_tasks` and `complete_task`, and results come back trimmed to ID, title, notes, date, time and completion. `add_task` sends the phone's time zone, and a task with a date and time is a reminder Google notifies at that time. The other server tools, such as editing and deleting, aren't offered yet.
+
+Access comes from Google Play services' `AuthorizationClient` for the Tasks and email scopes. Google matches the request to an Android OAuth client by package name and signing-key SHA-1, so the app holds no client ID, secret or refresh token. Sign-in shows Google's account picker and consent once, and later calls get access tokens silently. Android Agent stores only the account's email. A 401 clears the cached token and retries once. If the access was revoked elsewhere, the next call signs out and asks the user to sign in again. **Sign out of Google** revokes the access.
+
+The OAuth client lives in a personal-mode Google Cloud project, which works only for the account that created it and needs no verification. Shipping to other users would need a verified project.
+
+Each prompt carries the phone's local date and time as a suffix, so the model can turn `tomorrow at 5` into a date and time. Later requests repeat that prompt without the suffix, so the provider cache misses from the previous prompt on. That costs one turn of uncached tokens, against a model round trip that a separate time tool would add to every reminder.
+
+The protocol lists tools by group, timers and Google Tasks so far. When more Google services join, a group can be loaded on demand instead of always listed.
+
 ## Conversation
 
 The debug agent keeps one device-local conversation in the task database. A prompt is saved as a `RUNNING` turn before inference, and the final reply or error is saved against the same turn as `COMPLETED` or `FAILED`. Turns run in JavaScript, so a new JavaScript runtime marks any turn still running as `INTERRUPTED` and never replays it. Tasks submitted by agent tools record the turn ID, so a turn shows the task journal's own evidence for its calls. UI workflow actions are not journaled and are not linked. Replies from screen-assisted turns are saved; observations are not.
