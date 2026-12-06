@@ -1344,7 +1344,7 @@ function SessionBrowser({
   const [found, setFound] = useState<Completed[] | null>(null);
   const [picking, setPicking] = useState(false);
   const [day, setDay] = useState<number | null>(null);
-  const [opened, setOpened] = useState<SessionSummary | null>(null);
+  const [openedId, setOpenedId] = useState<string | null>(null);
   const terms = query.trim();
 
   useEffect(() => {
@@ -1383,21 +1383,22 @@ function SessionBrowser({
       active = false;
       clearTimeout(timer);
     };
-  }, [terms]);
+  }, [terms, revision]);
 
   useEffect(() => {
-    if (!opened) return;
+    if (openedId === null) return;
     const subscription = BackHandler.addEventListener(
       'hardwareBackPress',
       () => {
-        setOpened(null);
+        setOpenedId(null);
         return true;
       },
     );
     return () => subscription.remove();
-  }, [opened]);
+  }, [openedId]);
 
   const all = sessions ?? [];
+  const opened = all.find(session => session.id === openedId) ?? null;
   const byId = new Map(all.map(session => [session.id, session]));
   const listed = terms
     ? rankSessions(all, terms)
@@ -1411,7 +1412,7 @@ function SessionBrowser({
         <IconButton
           icon="←"
           label={opened ? 'Back to sessions' : 'Back to chat'}
-          onPress={opened ? () => setOpened(null) : onBack}
+          onPress={opened ? () => setOpenedId(null) : onBack}
         />
         <Text
           accessibilityRole="header"
@@ -1428,130 +1429,131 @@ function SessionBrowser({
           />
         )}
       </View>
-      {opened ? (
-        <SessionTurns key={opened.id} session={opened} />
-      ) : (
-        <ScrollView
-          contentContainerStyle={styles.settings}
-          keyboardShouldPersistTaps="handled"
-        >
-          <TextInput
-            accessibilityLabel="Search sessions"
-            placeholder="Search sessions and messages"
-            placeholderTextColor={colors.muted}
-            cursorColor={colors.accent}
-            selectionColor={colors.selection}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            style={[styles.input, focused && styles.focused]}
-            maxLength={200}
-            value={query}
-            onChangeText={setQuery}
+      {opened && (
+        <SessionTurns key={`${opened.id} ${opened.turns}`} session={opened} />
+      )}
+      {/* Stays mounted while a session is open, so back returns to the same scroll position. */}
+      <ScrollView
+        style={opened && styles.hidden}
+        contentContainerStyle={styles.settings}
+        keyboardShouldPersistTaps="handled"
+      >
+        <TextInput
+          accessibilityLabel="Search sessions"
+          placeholder="Search sessions and messages"
+          placeholderTextColor={colors.muted}
+          cursorColor={colors.accent}
+          selectionColor={colors.selection}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          style={[styles.input, focused && styles.focused]}
+          maxLength={200}
+          value={query}
+          onChangeText={setQuery}
+        />
+        {picking && (
+          <Calendar
+            perDay={sessionsPerDay(all)}
+            onPick={picked => {
+              setDay(picked);
+              setQuery('');
+              setPicking(false);
+            }}
           />
-          {picking && (
-            <Calendar
-              perDay={sessionsPerDay(all)}
-              onPick={picked => {
-                setDay(picked);
-                setQuery('');
-                setPicking(false);
-              }}
+        )}
+        {day !== null && !terms && (
+          <View style={styles.row}>
+            <Text
+              accessibilityRole="header"
+              style={[styles.label, styles.grow]}
+            >
+              {fullDay(day)}
+            </Text>
+            <TextButton label="Show all" muted onPress={() => setDay(null)} />
+          </View>
+        )}
+        {!!terms && (
+          <Text accessibilityRole="header" style={styles.cardTitle}>
+            Sessions
+          </Text>
+        )}
+        {sessions === null && <ActivityIndicator color={colors.accent} />}
+        {!!error && <Text style={styles.error}>{error}</Text>}
+        {sessions !== null && !error && !listed.length && (
+          <Text style={styles.hint}>
+            {terms
+              ? 'No session title, summary or first prompt matches.'
+              : day !== null
+              ? 'No sessions on this day.'
+              : 'No sessions yet.'}
+          </Text>
+        )}
+        {listed.map(session => (
+          <SessionRow
+            key={session.id}
+            session={session}
+            onPress={() => setOpenedId(session.id)}
+          />
+        ))}
+        {!terms && day === null && all.length > shown && (
+          <View style={styles.center}>
+            <TextButton
+              label="Show earlier"
+              onPress={() => setShown(count => count + sessionsPage)}
             />
-          )}
-          {day !== null && !terms && (
-            <View style={styles.row}>
-              <Text
-                accessibilityRole="header"
-                style={[styles.label, styles.grow]}
-              >
-                {fullDay(day)}
-              </Text>
-              <TextButton label="Show all" muted onPress={() => setDay(null)} />
-            </View>
-          )}
-          {!!terms && (
+          </View>
+        )}
+        {!!terms && (
+          <>
             <Text accessibilityRole="header" style={styles.cardTitle}>
-              Sessions
+              Messages
             </Text>
-          )}
-          {sessions === null && <ActivityIndicator color={colors.accent} />}
-          {!!error && <Text style={styles.error}>{error}</Text>}
-          {sessions !== null && !error && !listed.length && (
-            <Text style={styles.hint}>
-              {terms
-                ? 'No session title, summary or first prompt matches.'
-                : day !== null
-                ? 'No sessions on this day.'
-                : 'No sessions yet.'}
-            </Text>
-          )}
-          {listed.map(session => (
-            <SessionRow
-              key={session.id}
-              session={session}
-              onPress={() => setOpened(session)}
-            />
-          ))}
-          {!terms && day === null && all.length > shown && (
-            <View style={styles.center}>
-              <TextButton
-                label="Show earlier"
-                onPress={() => setShown(count => count + sessionsPage)}
-              />
-            </View>
-          )}
-          {!!terms && (
-            <>
-              <Text accessibilityRole="header" style={styles.cardTitle}>
-                Messages
+            {found === null ? (
+              <Text style={styles.hint}>Searching messages…</Text>
+            ) : !found.length ? (
+              <Text style={styles.hint}>
+                {`No message contains every word of “${terms}”.`}
               </Text>
-              {found === null ? (
-                <Text style={styles.hint}>Searching messages…</Text>
-              ) : !found.length ? (
-                <Text style={styles.hint}>
-                  {`No message contains every word of “${terms}”.`}
-                </Text>
-              ) : (
-                groupBySession(found).map(group => {
-                  const session = byId.get(group.session);
-                  return (
-                    <Pressable
-                      key={group.session}
-                      accessibilityRole="button"
-                      accessibilityHint="Shows this session's messages."
-                      android_ripple={ripple}
-                      disabled={!session}
-                      onPress={() => session && setOpened(session)}
-                      style={styles.sessionRow}
-                    >
-                      {session && (
+            ) : (
+              groupBySession(found).map(group => {
+                const session = byId.get(group.session);
+                return (
+                  <Pressable
+                    key={group.session}
+                    accessibilityRole="button"
+                    accessibilityHint="Shows this session's messages."
+                    android_ripple={ripple}
+                    disabled={!session}
+                    onPress={() => session && setOpenedId(session.id)}
+                    style={styles.sessionRow}
+                  >
+                    {session && (
+                      <Text style={styles.hint}>
+                        {`${sessionTime(session.startedAt)} · ${sessionName(
+                          session,
+                        )}`}
+                      </Text>
+                    )}
+                    {group.turns.map(turn => (
+                      <View key={turn.id}>
+                        <Text style={styles.body}>
+                          {`You: ${snippet(turn.prompt, turn.promptMatch)}`}
+                        </Text>
                         <Text style={styles.hint}>
-                          {`${sessionTime(session.startedAt)} · ${sessionName(
-                            session,
+                          {`Agent: ${snippet(
+                            turn.reply ?? '',
+                            turn.replyMatch,
                           )}`}
                         </Text>
-                      )}
-                      {group.turns.map(turn => (
-                        <View key={turn.id}>
-                          <Text style={styles.body}>
-                            {`You: ${snippet(turn.prompt, turn.promptMatch)}`}
-                          </Text>
-                          <Text style={styles.hint}>
-                            {`Agent: ${snippet(
-                              turn.reply ?? '',
-                              turn.replyMatch,
-                            )}`}
-                          </Text>
-                        </View>
-                      ))}
-                    </Pressable>
-                  );
-                })
-              )}
-            </>
-          )}
-        </ScrollView>
-      )}
+                      </View>
+                    ))}
+                  </Pressable>
+                );
+              })
+            )}
+          </>
+        )}
+      </ScrollView>
     </Screen>
   );
 }
@@ -2195,6 +2197,7 @@ const styles = StyleSheet.create({
   grow: { flex: 1 },
   stretch: { alignSelf: 'stretch' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  hidden: { display: 'none' },
   center: { alignItems: 'center' },
   centerText: { textAlign: 'center' },
   settings: { padding: 16, gap: 16, paddingBottom: 32 },
