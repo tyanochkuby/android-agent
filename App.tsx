@@ -27,7 +27,12 @@ import { conversation } from './src/conversation';
 import type { GoogleApp, Memory } from './src/agent';
 import { googleAccount } from './src/google';
 import { memories } from './src/memories';
-import type { Outcome, Turn } from './src/conversation';
+import type {
+  Completed,
+  Outcome,
+  SessionSummary,
+  Turn,
+} from './src/conversation';
 import {
   ask,
   compactor,
@@ -39,6 +44,22 @@ import {
   recoverChatGPTConnection,
   requestPrefix,
 } from './src/prompts';
+import {
+  counted,
+  dayKey,
+  dividerLabel,
+  fullDay,
+  groupBySession,
+  monthLabel,
+  monthWeeks,
+  rankSessions,
+  sessionName,
+  sessionTime,
+  sessionsOn,
+  sessionsPerDay,
+  startsSession,
+} from './src/sessionBrowser';
+import { snippet } from './src/sessions';
 import { emptySettings, settings } from './src/settings';
 import NativeTasks from './src/native/NativeTasks';
 import type { Settings } from './src/settings';
@@ -50,7 +71,7 @@ const promptLimit = 2_000;
 export default function App() {
   const screenSharingSupported =
     Platform.OS === 'android' && Number(Platform.Version) >= 34;
-  const [view, setView] = useState<'chat' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'settings' | 'sessions'>('chat');
   const [task, setTask] = useState<Task | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(prompts.busy);
@@ -71,9 +92,16 @@ export default function App() {
   const [dreamStatus, setDreamStatus] = useState('');
   const [answer, setAnswer] = useState('');
   const [history, setHistory] = useState<Turn[]>([]);
+  // Titles of the sessions on screen, read again when the idle pass may have named them.
+  const [titles, setTitles] = useState(new Map<string, string>());
+  const [namingPasses, setNamingPasses] = useState(0);
   const [olderPage, setOlderPage] = useState<boolean | null>(null);
   const earlier = olderPage ?? history.length >= historyPage;
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const shownSessions = history
+    .filter(startsSession)
+    .map(turn => turn.id)
+    .join(' ');
   const [showCode, setShowCode] = useState(false);
   const [focused, setFocused] = useState<'prompt' | 'code' | null>(null);
   const revision = useRef(0);
@@ -194,7 +222,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (view !== 'settings') return;
+    if (view === 'chat') return;
     const subscription = BackHandler.addEventListener(
       'hardwareBackPress',
       () => {
@@ -204,6 +232,17 @@ export default function App() {
     );
     return () => subscription.remove();
   }, [view]);
+
+  useEffect(() => {
+    let active = true;
+    conversation.titles(shownSessions.split(' ').filter(Boolean)).then(
+      found => active && setTitles(found),
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [shownSessions, namingPasses]);
 
   useEffect(() => {
     let active = true;
@@ -285,7 +324,10 @@ export default function App() {
   // While connected, idle and in the foreground, the agent dreams over new turns to update its memories.
   useEffect(() => {
     if (!sessionId || pending) return;
-    const dreamWhenIdle = () => dreamer.start(signal => dreamNow(signal, true));
+    const dreamWhenIdle = () =>
+      dreamer.start(signal =>
+        dreamNow(signal, true).finally(() => setNamingPasses(pass => pass + 1)),
+      );
     if (AppState.currentState === 'active') dreamWhenIdle();
     const subscription = AppState.addEventListener('change', state =>
       state === 'active' ? dreamWhenIdle() : dreamer.stop(),
@@ -560,6 +602,8 @@ export default function App() {
     </View>
   );
 
+  if (view === 'sessions') return <SessionBrowser onBack={showChat} />;
+
   if (view === 'settings')
     return (
       <Screen>
@@ -821,6 +865,14 @@ export default function App() {
           </View>
         </View>
         <TextButton
+          label="Sessions"
+          muted
+          onPress={() => {
+            setAnswer('');
+            setView('sessions');
+          }}
+        />
+        <TextButton
           label="Settings"
           muted
           onPress={() => {
@@ -886,44 +938,58 @@ export default function App() {
           </View>
         )}
         {turns.map(turn => (
-          <View key={turn.id} style={styles.exchange}>
-            <View
-              accessible
-              accessibilityLabel={`You: ${turn.prompt}`}
-              style={styles.userBubble}
-            >
-              <Text selectable style={styles.userText}>
-                {turn.prompt}
-              </Text>
-            </View>
-            <Reply
-              turn={turn}
-              pendingSave={
-                unsaved?.id === turn.id ? unsaved.outcome : undefined
-              }
-              live={turn === history[0]}
-            />
-            {turn === history[0] &&
-              turn.status === 'FAILED' &&
-              connected &&
-              prompt === turn.prompt && (
-                <Text accessibilityLiveRegion="polite" style={styles.hint}>
-                  Your message is back in the box below.
-                </Text>
-              )}
-            {turn.tasks.map(linked => {
-              const latest = task?.request.id === linked.request.id;
-              return (
-                <TaskCard
-                  key={linked.request.id}
-                  live={turn === history[0] && turn.status === 'RUNNING'}
-                  task={latest && task ? task : linked}
+          <React.Fragment key={turn.id}>
+            {startsSession(turn) && (
+              <View style={styles.divider}>
+                <View style={styles.rule} />
+                <Text
+                  accessibilityRole="header"
+                  style={[styles.hint, styles.dividerText]}
                 >
-                  {latest && taskControls}
-                </TaskCard>
-              );
-            })}
-          </View>
+                  {dividerLabel(turn.startedAt, titles.get(turn.id))}
+                </Text>
+                <View style={styles.rule} />
+              </View>
+            )}
+            <View style={styles.exchange}>
+              <View
+                accessible
+                accessibilityLabel={`You: ${turn.prompt}`}
+                style={styles.userBubble}
+              >
+                <Text selectable style={styles.userText}>
+                  {turn.prompt}
+                </Text>
+              </View>
+              <Reply
+                turn={turn}
+                pendingSave={
+                  unsaved?.id === turn.id ? unsaved.outcome : undefined
+                }
+                live={turn === history[0]}
+              />
+              {turn === history[0] &&
+                turn.status === 'FAILED' &&
+                connected &&
+                prompt === turn.prompt && (
+                  <Text accessibilityLiveRegion="polite" style={styles.hint}>
+                    Your message is back in the box below.
+                  </Text>
+                )}
+              {turn.tasks.map(linked => {
+                const latest = task?.request.id === linked.request.id;
+                return (
+                  <TaskCard
+                    key={linked.request.id}
+                    live={turn === history[0] && turn.status === 'RUNNING'}
+                    task={latest && task ? task : linked}
+                  >
+                    {latest && taskControls}
+                  </TaskCard>
+                );
+              })}
+            </View>
+          </React.Fragment>
         ))}
         {unlinkedTask && (
           <View style={styles.card}>
@@ -1242,6 +1308,411 @@ function GooglePanel() {
           {error}
         </Text>
       )}
+    </View>
+  );
+}
+
+const sessionsPage = 20;
+const sessionTurnsPage = 20;
+const messageResults = 20;
+const weekdayInitials = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+
+// Lists every session newest first, a page at a time. Search ranks sessions by title, first prompt and
+// summary, and lists the messages containing every word under their sessions. The calendar shows the
+// sessions of one day. Opening a session shows its turns, and back returns to the list as it was.
+function SessionBrowser({ onBack }: { onBack: () => void }) {
+  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
+  const [error, setError] = useState('');
+  const [shown, setShown] = useState(sessionsPage);
+  const [query, setQuery] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [found, setFound] = useState<Completed[] | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [day, setDay] = useState<number | null>(null);
+  const [opened, setOpened] = useState<SessionSummary | null>(null);
+  const terms = query.trim();
+
+  useEffect(() => {
+    conversation.allSessions().then(setSessions, () => {
+      setSessions([]);
+      setError('Could not load sessions.');
+    });
+  }, []);
+
+  // Message search reads the database, so it waits until typing pauses.
+  useEffect(() => {
+    setFound(null);
+    if (!terms) return;
+    let active = true;
+    const timer = setTimeout(
+      () =>
+        conversation.search(terms, messageResults).then(
+          turns => active && setFound(turns),
+          () => active && setFound([]),
+        ),
+      300,
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [terms]);
+
+  useEffect(() => {
+    if (!opened) return;
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        setOpened(null);
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [opened]);
+
+  const all = sessions ?? [];
+  const byId = new Map(all.map(session => [session.id, session]));
+  const listed = terms
+    ? rankSessions(all, terms)
+    : day !== null
+    ? sessionsOn(all, dayKey(day))
+    : all.slice(0, shown);
+
+  return (
+    <Screen>
+      <View style={styles.header}>
+        <IconButton
+          icon="←"
+          label={opened ? 'Back to sessions' : 'Back to chat'}
+          onPress={opened ? () => setOpened(null) : onBack}
+        />
+        <Text
+          accessibilityRole="header"
+          numberOfLines={1}
+          style={[styles.title, styles.grow]}
+        >
+          {opened ? sessionName(opened) : 'Sessions'}
+        </Text>
+        {!opened && (
+          <TextButton
+            label={picking ? 'Hide calendar' : 'Pick a day'}
+            muted
+            onPress={() => setPicking(value => !value)}
+          />
+        )}
+      </View>
+      {opened ? (
+        <SessionTurns key={opened.id} session={opened} />
+      ) : (
+        <ScrollView
+          contentContainerStyle={styles.settings}
+          keyboardShouldPersistTaps="handled"
+        >
+          <TextInput
+            accessibilityLabel="Search sessions"
+            placeholder="Search sessions and messages"
+            placeholderTextColor={colors.muted}
+            cursorColor={colors.accent}
+            selectionColor={colors.selection}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            style={[styles.input, focused && styles.focused]}
+            maxLength={200}
+            value={query}
+            onChangeText={setQuery}
+          />
+          {picking && (
+            <Calendar
+              perDay={sessionsPerDay(all)}
+              onPick={picked => {
+                setDay(picked);
+                setQuery('');
+                setPicking(false);
+              }}
+            />
+          )}
+          {day !== null && !terms && (
+            <View style={styles.row}>
+              <Text
+                accessibilityRole="header"
+                style={[styles.label, styles.grow]}
+              >
+                {fullDay(day)}
+              </Text>
+              <TextButton label="Show all" muted onPress={() => setDay(null)} />
+            </View>
+          )}
+          {!!terms && (
+            <Text accessibilityRole="header" style={styles.cardTitle}>
+              Sessions
+            </Text>
+          )}
+          {sessions === null && <ActivityIndicator color={colors.accent} />}
+          {!!error && <Text style={styles.error}>{error}</Text>}
+          {sessions !== null && !error && !listed.length && (
+            <Text style={styles.hint}>
+              {terms
+                ? 'No session title, summary or first prompt matches.'
+                : day !== null
+                ? 'No sessions on this day.'
+                : 'No sessions yet.'}
+            </Text>
+          )}
+          {listed.map(session => (
+            <SessionRow
+              key={session.id}
+              session={session}
+              onPress={() => setOpened(session)}
+            />
+          ))}
+          {!terms && day === null && all.length > shown && (
+            <View style={styles.center}>
+              <TextButton
+                label="Show earlier"
+                onPress={() => setShown(count => count + sessionsPage)}
+              />
+            </View>
+          )}
+          {!!terms && (
+            <>
+              <Text accessibilityRole="header" style={styles.cardTitle}>
+                Messages
+              </Text>
+              {found === null ? (
+                <Text style={styles.hint}>Searching messages…</Text>
+              ) : !found.length ? (
+                <Text style={styles.hint}>
+                  {`No message contains every word of “${terms}”.`}
+                </Text>
+              ) : (
+                groupBySession(found).map(group => {
+                  const session = byId.get(group.session);
+                  return (
+                    <Pressable
+                      key={group.session}
+                      accessibilityRole="button"
+                      accessibilityHint="Shows this session's messages."
+                      android_ripple={ripple}
+                      disabled={!session}
+                      onPress={() => session && setOpened(session)}
+                      style={styles.sessionRow}
+                    >
+                      {session && (
+                        <Text style={styles.hint}>
+                          {`${sessionTime(session.startedAt)} · ${sessionName(
+                            session,
+                          )}`}
+                        </Text>
+                      )}
+                      {group.turns.map(turn => (
+                        <View key={turn.id}>
+                          <Text style={styles.body}>
+                            {`You: ${snippet(turn.prompt, turn.promptMatch)}`}
+                          </Text>
+                          <Text style={styles.hint}>
+                            {`Agent: ${snippet(
+                              turn.reply ?? '',
+                              turn.replyMatch,
+                            )}`}
+                          </Text>
+                        </View>
+                      ))}
+                    </Pressable>
+                  );
+                })
+              )}
+            </>
+          )}
+        </ScrollView>
+      )}
+    </Screen>
+  );
+}
+
+// A session in the browser: when it started, how many turns it has, its name and its summary.
+function SessionRow({
+  session,
+  onPress,
+}: {
+  session: SessionSummary;
+  onPress: () => void;
+}) {
+  const name = sessionName(session);
+  const when = `${sessionTime(session.startedAt)} · ${counted(
+    session.turns,
+    'turn',
+  )}`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[name, when, session.summary]
+        .filter(Boolean)
+        .join('. ')}
+      accessibilityHint="Shows this session's messages."
+      android_ripple={ripple}
+      onPress={onPress}
+      style={styles.sessionRow}
+    >
+      <Text style={styles.hint}>{when}</Text>
+      <Text numberOfLines={2} style={styles.label}>
+        {name}
+      </Text>
+      {!!session.summary && (
+        <Text numberOfLines={3} style={styles.body}>
+          {session.summary}
+        </Text>
+      )}
+    </Pressable>
+  );
+}
+
+// The completed turns of `session`, oldest first, a page at a time.
+function SessionTurns({ session }: { session: SessionSummary }) {
+  const [turns, setTurns] = useState<Completed[]>([]);
+  const [more, setMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  // The turn the next page starts after; Show more moves it to the last loaded turn.
+  const [after, setAfter] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    conversation
+      .sessionTurns(session.id, after, sessionTurnsPage)
+      .then(
+        page => {
+          if (!active) return;
+          setTurns(current => [...current, ...page]);
+          setMore(page.length === sessionTurnsPage);
+        },
+        () => active && setError('Could not load this session.'),
+      )
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [session.id, after]);
+
+  return (
+    <ScrollView contentContainerStyle={styles.messages}>
+      <View>
+        <Text style={styles.hint}>
+          {`${sessionTime(session.startedAt)} · ${counted(
+            session.turns,
+            'turn',
+          )}`}
+        </Text>
+        {!!session.summary && (
+          <Text style={styles.body}>{session.summary}</Text>
+        )}
+      </View>
+      {turns.map(turn => (
+        <View key={turn.id} style={styles.exchange}>
+          <View
+            accessible
+            accessibilityLabel={`You: ${turn.prompt}`}
+            style={styles.userBubble}
+          >
+            <Text selectable style={styles.userText}>
+              {turn.prompt}
+            </Text>
+          </View>
+          <View
+            accessible
+            accessibilityLabel={`Agent: ${turn.reply ?? ''}`}
+            style={styles.agentMessage}
+          >
+            <Text selectable style={styles.agentText}>
+              {turn.reply}
+            </Text>
+          </View>
+        </View>
+      ))}
+      {loading && !turns.length && <ActivityIndicator color={colors.accent} />}
+      {!!error && <Text style={styles.error}>{error}</Text>}
+      {more && (
+        <View style={styles.center}>
+          <TextButton
+            label={loading ? 'Loading…' : 'Show more'}
+            accessibilityLabel="Show more"
+            disabled={loading}
+            busy={loading}
+            onPress={() => setAfter(turns[turns.length - 1].id)}
+          />
+        </View>
+      )}
+    </ScrollView>
+  );
+}
+
+// A month grid for picking a day, Monday first, starting at the current month. Days with sessions are
+// marked and can be picked, and today is outlined. `perDay` counts sessions by dayKey.
+function Calendar({
+  perDay,
+  onPick,
+}: {
+  perDay: Map<string, number>;
+  onPick: (day: number) => void;
+}) {
+  const today = dayKey(Date.now());
+  const [month, setMonth] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+  const shift = (by: number) =>
+    setMonth(({ year, month: current }) => {
+      const first = new Date(year, current + by, 1);
+      return { year: first.getFullYear(), month: first.getMonth() };
+    });
+  return (
+    <View style={styles.calendar}>
+      <View style={styles.row}>
+        <IconButton icon="‹" label="Previous month" onPress={() => shift(-1)} />
+        <Text
+          accessibilityRole="header"
+          style={[styles.label, styles.grow, styles.centerText]}
+        >
+          {monthLabel(month.year, month.month)}
+        </Text>
+        <IconButton icon="›" label="Next month" onPress={() => shift(1)} />
+      </View>
+      <View importantForAccessibility="no-hide-descendants" style={styles.week}>
+        {weekdayInitials.map(initial => (
+          <Text key={initial} style={[styles.hint, styles.weekday]}>
+            {initial}
+          </Text>
+        ))}
+      </View>
+      {monthWeeks(month.year, month.month).map((week, row) => (
+        <View key={row} style={styles.week}>
+          {week.map((day, column) => {
+            if (day === null) return <View key={column} style={styles.day} />;
+            const date = new Date(month.year, month.month, day);
+            const key = dayKey(date);
+            const count = perDay.get(key) ?? 0;
+            return (
+              <Pressable
+                key={column}
+                accessibilityRole="button"
+                accessibilityLabel={`${key === today ? 'Today, ' : ''}${fullDay(
+                  date,
+                )}, ${counted(count, 'session')}`}
+                accessibilityState={{ disabled: !count }}
+                android_ripple={{ ...ripple, borderless: true, radius: 22 }}
+                disabled={!count}
+                onPress={() => onPick(date.getTime())}
+                style={[styles.day, key === today && styles.today]}
+              >
+                <Text style={[styles.dayText, !!count && styles.markedDay]}>
+                  {day}
+                </Text>
+                <View style={[styles.dayDot, !!count && styles.markedDot]} />
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
     </View>
   );
 }
@@ -1731,6 +2202,46 @@ const styles = StyleSheet.create({
   },
   suggestionText: { color: colors.text, fontSize: 15 },
   exchange: { gap: 10 },
+  divider: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  rule: {
+    flex: 1,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
+  },
+  dividerText: { flexShrink: 1, textAlign: 'center' },
+  sessionRow: {
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 14,
+    gap: 4,
+    overflow: 'hidden',
+  },
+  calendar: {
+    backgroundColor: colors.panel,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 20,
+    padding: 12,
+    gap: 4,
+  },
+  week: { flexDirection: 'row' },
+  weekday: { flex: 1, textAlign: 'center' },
+  day: {
+    flex: 1,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  today: { borderColor: colors.accent },
+  dayText: { color: colors.muted, fontSize: 15 },
+  markedDay: { color: colors.text, fontWeight: '700' },
+  dayDot: { width: 4, height: 4, borderRadius: 2, marginTop: 2 },
+  markedDot: { backgroundColor: colors.accent },
   userBubble: {
     alignSelf: 'flex-end',
     maxWidth: '85%',

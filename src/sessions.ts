@@ -150,7 +150,7 @@ export async function searchHistory(query: string) {
 
 // About 160 characters of `text` from shortly before `at`, where the phone found the first word of
 // the search, or from its start. It counts code points, so an emoji is never split.
-function snippet(text: string, at?: number | null) {
+export function snippet(text: string, at?: number | null) {
   const before = at == null ? 0 : Array.from(text.slice(0, at)).length;
   const start = Math.max(0, before - 60);
   return `${start > 0 ? '…' : ''}${shorten(

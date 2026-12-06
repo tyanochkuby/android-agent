@@ -31,7 +31,7 @@ export type SessionSummary = {
 };
 
 type StoredTurn = Omit<Turn, 'tasks'> & { taskIds: string[] };
-type Completed = Pick<
+export type Completed = Pick<
   Turn,
   'id' | 'prompt' | 'reply' | 'startedAt' | 'session'
 > & {
@@ -43,6 +43,7 @@ type Checkpoint = { summary: string; covers: string };
 
 export type Outcome = { reply: string } | { failure: string };
 
+const sessionPage = 200;
 const summaryHeading = 'Summary of earlier conversation turns:\n';
 const summaryRequest = `Summarize the conversation above, including any earlier summary, so the summary can replace it. Keep names, facts, preferences, decisions and outcomes the user may refer to later. Do not call Android tools. Reply with only a finish call whose message is the summary, at most 2,000 characters.`;
 
@@ -82,6 +83,31 @@ export const conversation = {
       await NativeTasks.readSessions(before, limit),
     );
     return sessions;
+  },
+  // Every session with completed turns, newest first, for browsing and searching them all.
+  async allSessions() {
+    const all: SessionSummary[] = [];
+    for (let before: string | null = null; ; ) {
+      const page = await conversation.sessions(before, sessionPage);
+      all.push(...page);
+      if (page.length < sessionPage) return all;
+      before = page[page.length - 1].id;
+    }
+  },
+  // The titles of the named sessions among `ids`, by ID. It reads from the newest of `ids` down as
+  // many sessions as `ids` has, so pass a contiguous run of sessions, such as those on screen.
+  async titles(ids: string[]) {
+    const titles = new Map<string, string>();
+    if (!ids.length) return titles;
+    const latest = ids.reduce((max, id) =>
+      BigInt(id) > BigInt(max) ? id : max,
+    );
+    const sessions = await conversation.sessions(
+      String(BigInt(latest) + BigInt(1)),
+      ids.length,
+    );
+    for (const { id, title } of sessions) if (title) titles.set(id, title);
+    return titles;
   },
   // Sessions whose newest completed turn came after the turn their name covers, newest first.
   async unnamedSessions(before: string | null, limit: number) {
