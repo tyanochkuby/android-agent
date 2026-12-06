@@ -54,7 +54,6 @@ export const googleApps = {
     'list_drafts',
     'get_draft',
     'create_draft',
-    'update_draft',
     'label_thread',
     'unlabel_thread',
     'label_message',

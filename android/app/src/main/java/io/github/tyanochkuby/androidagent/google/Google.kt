@@ -47,13 +47,14 @@ enum class GoogleApp(val id: String, val host: String, val scopes: List<String>,
       "respond_to_event",
     ),
   ),
-  // Filters and label settings are standing rules, so the agent doesn't get them.
+  // Filters and label settings are standing rules, so the agent doesn't get them. update_draft drops attachments it
+  // isn't given again, and the draft tools don't show them.
   GMAIL(
     "gmail", "gmailmcp.googleapis.com",
     listOf("gmail.readonly", "gmail.compose", "gmail.modify"),
     setOf(
       "search_threads", "get_thread", "get_message", "list_labels", "list_drafts", "get_draft", "create_draft",
-      "update_draft", "label_thread", "unlabel_thread", "label_message", "unlabel_message", "update_message_labels",
+      "label_thread", "unlabel_thread", "label_message", "unlabel_message", "update_message_labels",
       "trash_thread", "untrash_thread", "trash_message", "untrash_message", "mark_thread_spam", "unmark_thread_spam",
       "mark_message_spam", "unmark_message_spam",
     ),
