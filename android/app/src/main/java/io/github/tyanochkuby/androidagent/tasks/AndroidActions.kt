@@ -3,10 +3,8 @@ package io.github.tyanochkuby.androidagent.tasks
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
 import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.AlarmClock
 import io.github.tyanochkuby.androidagent.MainActivity
 import kotlinx.coroutines.delay
 
@@ -33,17 +31,6 @@ internal class AndroidActions(private val context: Context) : TaskActions {
           val observation = observe(task.resolve(action.target))
           if (observation == null) StepState(Phase.FAILED, detail = "No active app window was available.")
           else StepState(Phase.SUCCEEDED, observation)
-        }
-        is Action.StartTimer -> {
-          val intent = Intent(AlarmClock.ACTION_SET_TIMER)
-            .putExtra(AlarmClock.EXTRA_LENGTH, action.seconds)
-            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-          val activity = confirmedActivity(session)
-          if (activity == null) foregroundPause
-          else {
-            activity.startActivity(intent)
-            StepState(Phase.ISSUED, detail = "Android accepted it. Open Clock to check it's running.")
-          }
         }
         is Action.Open -> {
           val app = task.resolve(action.target)
@@ -77,7 +64,6 @@ internal class AndroidActions(private val context: Context) : TaskActions {
         val evidence = awaitActiveWindow(app, waitForConnection = true)
         interruptedAction.copy(result = evidence)
       }
-      is Action.StartTimer -> interruptedAction
     }
   }
 

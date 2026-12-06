@@ -5,5 +5,11 @@
     <string name="voice_replied">Android Agent replied</string>
     <string name="voice_failed">Android Agent could not answer</string>
     <string name="assistant_recognizer_error">Speech recognition failed (error %1$d).</string>
+    <string name="timer">Timer</string>
+    <string name="timer_done">Time\'s up</string>
+    <string name="timer_cancel">Cancel</string>
+    <string name="timer_dismiss">Dismiss</string>
+    <string name="timers_running">Running timers</string>
+    <string name="timers_ringing">Timer alarms</string>
     <string name="speech_model_required">Download offline speech in Android Agent to use voice prompts.</string>
 </resources>

@@ -1,6 +1,5 @@
 import type { AgentTools, Screenshot } from './agent';
 import NativeTasks from './native/NativeTasks';
-import { tasks } from './tasks';
 
 let nextDeadline = 0;
 export const inferenceDeadline: NonNullable<
@@ -15,24 +14,36 @@ export const inferenceDeadline: NonNullable<
   };
 };
 
-// Tasks submitted by these tools are linked to the conversation turn `turn`. A `grant` is the screen
-// sharing the user allowed for a voice request; without one, UI sessions need Android Agent in front.
-export const agentTools = (
-  turn: string | null,
-  grant: string | null = null,
-): AgentTools => ({
+type Timer = {
+  id: string;
+  label: string | null;
+  seconds: number;
+  endsAt: number;
+};
+
+// The model gets the time left rather than a wall-clock end, which would need the device's time zone.
+const withRemaining = ({ endsAt, ...timer }: Timer) => ({
+  ...timer,
+  remainingSeconds: Math.max(0, Math.round((endsAt - Date.now()) / 1000)),
+});
+
+// Timers need neither the screen nor Android Agent in front, so voice requests use them too.
+export const timerTools = {
+  setTimer: async (seconds: number, label?: string) =>
+    withRemaining(
+      JSON.parse(await NativeTasks.startTimer(seconds, label ?? null)),
+    ),
+  listTimers: async () =>
+    (JSON.parse(await NativeTasks.listTimers()) as Timer[]).map(withRemaining),
+  cancelTimer: async (id: string) =>
+    withRemaining(JSON.parse(await NativeTasks.cancelTimer(id))),
+};
+
+// A `grant` is the screen sharing the user allowed for a voice request; without one, UI sessions need
+// Android Agent in front.
+export const agentTools = (grant: string | null = null): AgentTools => ({
   inferenceDeadline,
-  async startTimer(seconds) {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    await tasks.submit(
-      {
-        id,
-        steps: [{ id: 'timer', action: { type: 'clock.startTimer', seconds } }],
-      },
-      turn,
-    );
-    return tasks.waitForTimer(id);
-  },
+  ...timerTools,
   findApps: async name => JSON.parse(await NativeTasks.findApps(name)),
   openSettings: page => NativeTasks.openSettingsPage(page, grant),
   openApp: (app, attachOnly = false, url) =>

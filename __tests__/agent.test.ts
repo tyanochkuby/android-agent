@@ -9,7 +9,9 @@ import type { AgentTools, Model, Screenshot } from '../src/agent';
 
 function device() {
   return {
-    startTimer: jest.fn<ReturnType<AgentTools['startTimer']>, [number]>(),
+    setTimer: jest.fn<ReturnType<AgentTools['setTimer']>, [number, string?]>(),
+    listTimers: jest.fn<ReturnType<AgentTools['listTimers']>, []>(),
+    cancelTimer: jest.fn<ReturnType<AgentTools['cancelTimer']>, [string]>(),
     openSettings: jest.fn().mockResolvedValue('issued'),
     findApps: jest.fn().mockResolvedValue([]),
     openApp: jest.fn().mockResolvedValue(undefined),
@@ -42,22 +44,40 @@ function decisions(...responses: object[]) {
   return model;
 }
 
-test('reports the native timer result and prevents repeating dispatch', async () => {
+test('sets, lists and cancels timers with screen sharing off', async () => {
   const tools = device();
-  tools.startTimer.mockResolvedValue({ phase: 'ISSUED' });
-  const model = decisions(
-    { tool: 'start_timer', seconds: 90 },
-    { tool: 'start_timer', seconds: 90 },
-    { tool: 'finish', message: 'Sent a 90-second timer request to Clock.' },
-  );
+  const pasta = { id: 't-pasta1', label: 'Pasta', remainingSeconds: 600 };
+  tools.setTimer.mockResolvedValue(pasta);
+  tools.listTimers.mockResolvedValue([pasta]);
+  tools.cancelTimer.mockResolvedValue(pasta);
+  const model = jest
+    .fn<ReturnType<Model>, Parameters<Model>>()
+    .mockResolvedValueOnce(
+      JSON.stringify([
+        { tool: 'set_timer', seconds: 600, label: 'Pasta' },
+        { tool: 'list_timers' },
+      ]),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify([
+        { tool: 'cancel_timer', id: 't-pasta1' },
+        { tool: 'observe_ui' },
+      ]),
+    )
+    .mockResolvedValueOnce('[{"tool":"finish","message":"Cancelled it."}]');
 
-  await expect(runAgent('Set a 90-second timer', model, tools)).resolves.toBe(
-    'Sent a 90-second timer request to Clock.',
+  await expect(
+    runAgent('Pasta timer, then cancel', model, tools),
+  ).resolves.toBe('Cancelled it.');
+  expect(tools.setTimer).toHaveBeenCalledWith(600, 'Pasta');
+  expect(tools.cancelTimer).toHaveBeenCalledWith('t-pasta1');
+  expect(model.mock.calls[1][1][2].content).toContain(
+    '{"tool":"list_timers","result":{"timers":[{"id":"t-pasta1"',
   );
-  expect(tools.startTimer).toHaveBeenCalledTimes(1);
-  expect(tools.startTimer).toHaveBeenCalledWith(90);
-  expect(model.mock.calls[1][1][2].content).toContain('ISSUED');
-  expect(model.mock.calls[2][1][4].content).toContain('already invoked');
+  expect(model.mock.calls[2][1][4].content).toContain(
+    'Turn on Share screen with the agent',
+  );
+  expect(tools.observeUi).not.toHaveBeenCalled();
 });
 
 test('resolves each action against a fresh snapshot', async () => {
@@ -273,13 +293,13 @@ test('rejects invalid decisions before calling native tools and bounds retries',
   const tools = device();
   const model = jest
     .fn()
-    .mockResolvedValue('[{"tool":"start_timer","seconds":0}]');
+    .mockResolvedValue('[{"tool":"set_timer","seconds":0}]');
 
   await expect(runAgent('Set a timer', model, tools)).rejects.toThrow(
     'repeatedly returned invalid tool calls',
   );
   expect(model).toHaveBeenCalledTimes(6);
-  expect(tools.startTimer).not.toHaveBeenCalled();
+  expect(tools.setTimer).not.toHaveBeenCalled();
 });
 
 test('completes a workflow after more than eighteen model rounds', async () => {
@@ -387,9 +407,9 @@ test('does not call the model when the current request alone is over the limit',
 
 test('stops before a model call once tool results push the request over the limit', async () => {
   const tools = device();
-  tools.startTimer.mockResolvedValue({ phase: 'ISSUED' });
+  tools.setTimer.mockResolvedValue({ id: 't-abcdef', remainingSeconds: 90 });
   const model = decisions(
-    { tool: 'start_timer', seconds: 90 },
+    { tool: 'set_timer', seconds: 90 },
     { tool: 'finish', message: 'Done.' },
   );
   const limit = {
@@ -402,7 +422,7 @@ test('stops before a model call once tool results push the request over the limi
     runAgent('Set a timer', model, tools, false, [], limit),
   ).rejects.toThrow('Check the device for any actions already taken');
   expect(model).toHaveBeenCalledTimes(1);
-  expect(tools.startTimer).toHaveBeenCalledTimes(1);
+  expect(tools.setTimer).toHaveBeenCalledTimes(1);
 });
 
 test('budgets an unreported context window as the small fallback', () => {

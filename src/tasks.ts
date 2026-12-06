@@ -9,7 +9,6 @@ type Target =
   | { type: 'fromSearch'; stepId: string };
 
 type Action =
-  | { type: 'clock.startTimer'; seconds: number }
   | { type: 'apps.search'; query: string }
   | { type: 'apps.open'; target: Target }
   | { type: 'apps.observe'; target: Target };
@@ -70,10 +69,6 @@ export const tasks = {
   async list(limit: number, before: string | null = null): Promise<Task[]> {
     return JSON.parse(await NativeTasks.list(before, limit));
   },
-  async waitForTimer(id: string) {
-    const task: Task = JSON.parse(await NativeTasks.waitForTask(id));
-    return task.states.timer;
-  },
   async resume(id: string): Promise<Task> {
     return JSON.parse(await NativeTasks.resume(id));
   },
@@ -95,8 +90,6 @@ export function stepLabel(request: TaskRequest, stepId: string) {
   };
   const step = action(stepId);
   switch (step?.type) {
-    case 'clock.startTimer':
-      return `${durationText(step.seconds)} timer`;
     case 'apps.search':
       return `Find ${step.query}`;
     case 'apps.open':
@@ -106,11 +99,4 @@ export function stepLabel(request: TaskRequest, stepId: string) {
     default:
       return 'Step';
   }
-}
-
-function durationText(seconds: number) {
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  if (!minutes) return `${rest} s`;
-  return rest ? `${minutes} min ${rest} s` : `${minutes} min`;
 }

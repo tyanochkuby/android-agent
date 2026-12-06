@@ -15,7 +15,6 @@ import com.facebook.react.bridge.ReactApplicationContext
 import io.github.tyanochkuby.androidagent.assistant.SpeechModel
 import io.github.tyanochkuby.androidagent.assistant.VoiceTurns
 import io.github.tyanochkuby.androidagent.tasks.CapturedScreen
-import io.github.tyanochkuby.androidagent.tasks.Phase
 import io.github.tyanochkuby.androidagent.tasks.ScreenConsent
 import io.github.tyanochkuby.androidagent.chatgpt.ChatGPTException
 import io.github.tyanochkuby.androidagent.tasks.ScreenGrants
@@ -49,6 +48,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   private val conversation = application.conversation
   private val chatgpt = application.chatgpt
   private val screenshots = application.screenshots
+  private val timers = application.timers
   private val deadlines = mutableMapOf<String, CompletableDeferred<Unit>>()
 
   override fun waitForInferenceDeadline(id: String, milliseconds: Double, promise: Promise) = respond(promise) {
@@ -289,11 +289,17 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       session["id"]?.jsonPrimitive?.contentOrNull == account
   }
 
-  override fun startVoiceTimer(id: String, seconds: Double, promise: Promise) = respond(promise) {
-    require(seconds in 1.0..86_400.0 && seconds % 1 == 0.0)
-    check(Build.VERSION.SDK_INT >= 36)
-    VoiceTurns.startTimer(id, context, seconds.toInt())
-    "issued"
+  override fun startTimer(seconds: Double, label: String?, promise: Promise) = respond(promise) {
+    require(seconds % 1 == 0.0) { "Use whole seconds." }
+    taskJson.encodeToString(timers.start(seconds.toInt(), label))
+  }
+
+  override fun listTimers(promise: Promise) = respond(promise) {
+    taskJson.encodeToString(timers.list())
+  }
+
+  override fun cancelTimer(id: String, promise: Promise) = respond(promise) {
+    taskJson.encodeToString(checkNotNull(timers.cancel(id)) { "No running timer has this ID." })
   }
 
   override fun finishVoiceTurn(id: String, text: String, failed: Boolean, promise: Promise) = respond(promise) {
@@ -303,18 +309,6 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   override fun acceptVoiceReply(id: String, reply: String, promise: Promise) = respond(promise) {
     VoiceTurns.acceptReply(id, context, reply).toString()
-  }
-
-  override fun waitForTask(id: String, promise: Promise) = respond(promise) {
-    val deadline = SystemClock.elapsedRealtime() + 5_000
-    var task = checkNotNull(executor.read(id)) { "Task status is unavailable." }
-    while (!task.finished && task.states.values.none { it.phase == Phase.PAUSED } &&
-      SystemClock.elapsedRealtime() < deadline
-    ) {
-      delay(100)
-      task = checkNotNull(executor.read(id)) { "Task status is unavailable." }
-    }
-    taskJson.encodeToString(task)
   }
 
   override fun resume(id: String, promise: Promise) = respond(promise) {

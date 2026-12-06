@@ -27,7 +27,9 @@ type Selector = {
 };
 type SettingsPage = 'security' | 'about';
 type Decision =
-  | { tool: 'start_timer'; seconds: number }
+  | { tool: 'set_timer'; seconds: number; label?: string }
+  | { tool: 'list_timers' }
+  | { tool: 'cancel_timer'; id: string }
   | { tool: 'open_settings'; page: SettingsPage }
   | { tool: 'find_apps'; name: string }
   | { tool: 'open_app'; packageName: string; url?: string }
@@ -76,7 +78,9 @@ Match one control by exact label, description, or resourceId. Editable labels sh
 
 const protocol = `Return a JSON array of one to eight tool calls. Calls run in order.
 Execution stops at an error or unavailable screen. Use the returned results to continue.
-{"tool":"start_timer","seconds":60} sends a timer request to Clock. ISSUED confirms dispatch.
+{"tool":"set_timer","seconds":300,"label":"Pasta"} starts a timer that rings with a notification. label is optional.
+{"tool":"list_timers"} lists running timers with their IDs and remaining seconds.
+{"tool":"cancel_timer","id":"t-a1b2c3"} cancels one running timer.
 {"tool":"finish","message":"..."} ends the task and returns a reply. Place it in its own response.`;
 
 // Identical for every request, so it starts a reusable prompt prefix.
@@ -163,6 +167,7 @@ export class ScreenAccessEnded extends Error {}
 const sharingOff =
   'Screen sharing is off. Turn on Share screen with the agent in Android Agent first.';
 const screenshotId = /^s-\d{8}-\d{6}-[a-z0-9]{6}$/;
+const timerId = /^t-[a-z0-9]{6}$/;
 
 // Reading the screen between failed attempts does not reset the failure count.
 const maxFailures = 6;
@@ -172,11 +177,19 @@ const omitted = 'Earlier observation omitted.';
 
 // Calls that leave the screen as it was.
 const readOnly = new Set<Decision['tool']>([
+  'list_timers',
   'find_apps',
   'observe_ui',
   'get_screen',
   'list_screenshots',
   'read_screenshot',
+]);
+
+// Calls that never touch the screen, so they work with screen sharing off.
+const offScreen = new Set<Decision['tool']>([
+  'set_timer',
+  'list_timers',
+  'cancel_timer',
 ]);
 
 // The screen moved between reading and acting, so running the same call again can succeed.
@@ -219,10 +232,18 @@ function parseSelector(value: unknown): Selector {
 
 function parseDecision(value: unknown): Decision {
   if (!isRecord(value)) throw new Error('Invalid model decision.');
-  const { tool, seconds, packageName, match, text, message, id } = value;
+  const { tool, seconds, label, packageName, match, text, message, id } = value;
   switch (tool) {
-    case 'start_timer':
-      if (integer(seconds, 1, 86_400)) return { tool, seconds };
+    case 'set_timer':
+      if (!integer(seconds, 1, 86_400)) break;
+      if (label === undefined) return { tool, seconds };
+      if (typeof label === 'string' && label.trim() && label.length <= 60)
+        return { tool, seconds, label };
+      break;
+    case 'list_timers':
+      return { tool };
+    case 'cancel_timer':
+      if (typeof id === 'string' && timerId.test(id)) return { tool, id };
       break;
     case 'open_settings':
       if (value.page === 'security' || value.page === 'about')
@@ -347,7 +368,9 @@ export type AgentTools = {
     expired: Promise<void>;
     cancel: () => void;
   };
-  startTimer: (seconds: number) => Promise<unknown>;
+  setTimer: (seconds: number, label?: string) => Promise<unknown>;
+  listTimers: () => Promise<unknown[]>;
+  cancelTimer: (id: string) => Promise<unknown>;
   openSettings?: (page: SettingsPage) => Promise<string>;
   findApps?: (name: string) => Promise<unknown>;
   openApp: (
@@ -456,7 +479,6 @@ export async function runAgent(
   // The app of the open UI session.
   let app: string | undefined;
   const opened = new Set<string>();
-  let timerRequested = false;
   let attempted = 0;
   let failed = 0;
   let consecutiveFailures = 0;
@@ -560,13 +582,12 @@ export async function runAgent(
     entry: ToolMessage,
   ) {
     switch (decision.tool) {
-      case 'start_timer':
-        if (app) throw new Error('A UI session is already open.');
-        if (timerRequested)
-          throw new Error('The timer tool was already invoked.');
-        // A failed response can leave the native dispatch outcome uncertain.
-        timerRequested = true;
-        return tools.startTimer(decision.seconds);
+      case 'set_timer':
+        return tools.setTimer(decision.seconds, decision.label);
+      case 'list_timers':
+        return { timers: await tools.listTimers() };
+      case 'cancel_timer':
+        return tools.cancelTimer(decision.id);
       case 'find_apps':
         requireScreen();
         if (!tools.findApps) throw new Error('App lookup is unavailable.');
@@ -765,7 +786,7 @@ export async function runAgent(
           });
           break;
         }
-        const usesScreen = shareScreen && decision.tool !== 'start_timer';
+        const usesScreen = shareScreen && !offScreen.has(decision.tool);
         if (usesScreen) await ensureScreenAccess();
         deadline.check();
         attempted++;
@@ -782,7 +803,7 @@ export async function runAgent(
               ? JSON.stringify([...results, { message }], null, 2)
               : message;
           }
-          if (decision.tool !== 'start_timer') {
+          if (!offScreen.has(decision.tool)) {
             entry.message.screenData = true;
             entry.message.screenGrant = grant;
           }

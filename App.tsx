@@ -428,7 +428,7 @@ export default function App() {
               await runAgent(
                 '',
                 message,
-                agentTools(null, grant),
+                agentTools(grant),
                 grant ? { grant } : false,
               ),
             );
@@ -438,7 +438,7 @@ export default function App() {
           const { outcome } = await ask(
             message,
             grant ? { grant } : false,
-            turn => agentTools(turn, grant),
+            agentTools(grant),
           );
           if ('failure' in outcome) setPrompt(message);
         } finally {

@@ -12,6 +12,7 @@ import io.github.tyanochkuby.androidagent.tasks.Conversation
 import io.github.tyanochkuby.androidagent.tasks.Screenshots
 import io.github.tyanochkuby.androidagent.tasks.TaskExecutor
 import io.github.tyanochkuby.androidagent.tasks.TaskJournal
+import io.github.tyanochkuby.androidagent.timers.Timers
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,8 @@ class MainApplication : Application(), ReactApplication {
   internal val conversation by lazy { Conversation(taskJournal) }
 
   internal val screenshots by lazy { Screenshots(File(noBackupFilesDir, "screenshots")) }
+
+  internal val timers by lazy { Timers(this) }
 
   internal val chatgpt by lazy { ChatGPT(this, screenshots::read) }
 
@@ -44,5 +47,6 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     loadReactNative(this)
+    timers.restore()
   }
 }

@@ -6,9 +6,17 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 internal val taskJson = Json { encodeDefaults = true }
+
+// Tasks saved by earlier builds can hold actions this build removed, such as the Clock timer. They read as absent.
+private fun decode(snapshot: String) = try {
+  taskJson.decodeFromString<Task>(snapshot)
+} catch (_: SerializationException) {
+  null
+}
 
 internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 1), TaskStore {
   override fun onCreate(db: SQLiteDatabase) {
@@ -44,7 +52,7 @@ internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.
     val query = if (id == null) "SELECT snapshot FROM tasks ORDER BY sequence DESC LIMIT 1"
     else "SELECT snapshot FROM tasks WHERE id = ?"
     readableDatabase.rawQuery(query, id?.let { arrayOf(it) }).use { cursor ->
-      if (cursor.moveToFirst()) taskJson.decodeFromString<Task>(cursor.getString(0)) else null
+      if (cursor.moveToFirst()) decode(cursor.getString(0)) else null
     }
   }
 
@@ -55,7 +63,7 @@ internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.
       listOfNotNull(before, limit.toString()).toTypedArray(),
     ).use { cursor ->
       buildList {
-        while (cursor.moveToNext()) add(taskJson.decodeFromString<Task>(cursor.getString(0)))
+        while (cursor.moveToNext()) decode(cursor.getString(0))?.let(::add)
       }
     }
   }
