@@ -215,6 +215,29 @@ test('summarizes a turn longer than the history budget when the summary request 
   expect(requestSize(input).tokens).toBeLessThanOrEqual(budget.historyTokens);
 });
 
+test('summarizes past a long turn only as many turns as fit with the summary request', async () => {
+  add(2);
+  turns[0].prompt = 'x'.repeat(3_600);
+  turns[1].prompt = 'y'.repeat(1_000);
+  const history = turns.flatMap<Message>(turn => [
+    { role: 'user', content: turn.prompt },
+    { role: 'assistant', content: turn.reply! },
+  ]);
+  const model = summarize();
+
+  await conversation.context(model, {
+    ...budget,
+    requestTokens: Infinity,
+    payloadBytes: requestSize(history).bytes,
+  });
+
+  expect(model).toHaveBeenCalledTimes(1);
+  expect(model.mock.calls[0][1]).toHaveLength(3);
+  expect(checkpoints).toEqual([
+    { summary: 'Earlier: user owns a dog named Rex.', covers: '1' },
+  ]);
+});
+
 test('past the hard limit without a summary, sends the newest turns that fit', async () => {
   const model = jest.fn().mockRejectedValue(new Error('offline'));
   add(30);

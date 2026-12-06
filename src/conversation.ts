@@ -77,7 +77,7 @@ export const conversation = {
     const saved = await NativeTasks.readCheckpoint();
     let checkpoint: Checkpoint | null =
       saved === null ? null : JSON.parse(saved);
-    let read = await uncovered(checkpoint, limit, budget);
+    let read = await uncovered(checkpoint, within(checkpoint, limit, budget));
     if (
       !read.complete ||
       requestSize(prefix(checkpoint, read.turns)).tokens > budget.compactAt
@@ -85,11 +85,19 @@ export const conversation = {
       // A turn longer than the history budget alone would never be summarized, so read past it.
       const batch = read.turns.length
         ? read.turns
-        : (await uncovered(checkpoint, summarizable(budget), budget)).turns;
+        : (
+            await uncovered(checkpoint, turns =>
+              fits(
+                summaryInput(checkpoint, turns),
+                budget.requestTokens,
+                budget,
+              ),
+            )
+          ).turns;
       const next = await compact(model, checkpoint, batch, budget, signal);
       if (next) {
         checkpoint = next;
-        read = await uncovered(checkpoint, limit, budget);
+        read = await uncovered(checkpoint, within(checkpoint, limit, budget));
       }
     }
     // Past the limit, send the newest turns that fit without moving the checkpoint.
@@ -110,8 +118,7 @@ export const conversation = {
       saved === null ? null : JSON.parse(saved);
     const { turns, complete } = await uncovered(
       checkpoint,
-      budget.historyTokens,
-      budget,
+      within(checkpoint, budget.historyTokens, budget),
     );
     // The foreground fallback uses the newest turns. An oldest-first batch would miss its prefix.
     if (!complete || signal.aborted) return false;
@@ -142,17 +149,10 @@ function prefix(checkpoint: Checkpoint | null, turns: Completed[]): Message[] {
   ];
 }
 
-// The history a summary request can carry: the whole request but the summary request itself.
-const summarizable = (budget: ContextBudget) =>
-  budget.requestTokens -
-  (requestSize([{ role: 'user', content: summaryRequest }]).tokens -
-    requestSize([]).tokens);
-
-// Reads completed turns after the checkpoint, oldest first, while the prefix fits in `limit` tokens.
+// Reads completed turns after the checkpoint, oldest first, while `keep` accepts them.
 async function uncovered(
   checkpoint: Checkpoint | null,
-  limit: number,
-  budget: ContextBudget,
+  keep: (turns: Completed[]) => boolean,
 ) {
   const turns: Completed[] = [];
   let after = checkpoint?.covers ?? null;
@@ -161,7 +161,7 @@ async function uncovered(
       await NativeTasks.readCompletedTurns(after, 20),
     );
     for (const turn of page) {
-      if (!fits(prefix(checkpoint, [...turns, turn]), limit, budget)) {
+      if (!keep([...turns, turn])) {
         return { turns, complete: false };
       }
       turns.push(turn);
@@ -201,6 +201,14 @@ async function newest(
   }
 }
 
+const summaryInput = (
+  checkpoint: Checkpoint | null,
+  turns: Completed[],
+): Message[] => [
+  ...prefix(checkpoint, turns),
+  { role: 'user', content: summaryRequest },
+];
+
 // Asks for a summary of the same prefix and saves it with its coverage. Returns null and keeps the
 // current checkpoint when the reply is not a lone finish call, `signal` aborted or saving fails.
 // Never runs tools.
@@ -211,10 +219,7 @@ async function compact(
   budget: ContextBudget,
   signal?: AbortSignal,
 ): Promise<Checkpoint | null> {
-  const input: Message[] = [
-    ...prefix(checkpoint, turns),
-    { role: 'user', content: summaryRequest },
-  ];
+  const input = summaryInput(checkpoint, turns);
   if (
     signal?.aborted ||
     !turns.length ||
