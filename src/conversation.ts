@@ -53,9 +53,15 @@ export const conversation = {
   async since(since: string | null, budget: ContextBudget, owner: string) {
     return prefix(
       null,
-      await newest(null, budget.historyTokens, budget, since, owner),
+      await newest(within(null, budget.historyTokens, budget), since, owner),
     );
   },
+  // The newest completed turns of `owner` after `after` that `keep` accepts, oldest first.
+  completedSince: (
+    after: string | null,
+    owner: string,
+    keep: (turns: Completed[]) => boolean,
+  ) => newest(keep, after, owner),
   // Saves the prompt as a running turn and returns its ID.
   start: (prompt: string, attempt: string, owner: string | null) =>
     NativeTasks.startTurn(prompt, attempt, owner),
@@ -71,21 +77,36 @@ export const conversation = {
     const saved = await NativeTasks.readCheckpoint();
     let checkpoint: Checkpoint | null =
       saved === null ? null : JSON.parse(saved);
-    let read = await uncovered(checkpoint, limit, budget);
+    let read = await uncovered(checkpoint, within(checkpoint, limit, budget));
     if (
       !read.complete ||
       requestSize(prefix(checkpoint, read.turns)).tokens > budget.compactAt
     ) {
-      const next = await compact(model, checkpoint, read.turns, budget, signal);
+      // A turn longer than the history budget alone would never be summarized, so read past it.
+      const batch = read.turns.length
+        ? read.turns
+        : (
+            await uncovered(checkpoint, turns =>
+              fits(
+                summaryInput(checkpoint, turns),
+                budget.requestTokens,
+                budget,
+              ),
+            )
+          ).turns;
+      const next = await compact(model, checkpoint, batch, budget, signal);
       if (next) {
         checkpoint = next;
-        read = await uncovered(checkpoint, limit, budget);
+        read = await uncovered(checkpoint, within(checkpoint, limit, budget));
       }
     }
     // Past the limit, send the newest turns that fit without moving the checkpoint.
     const turns = read.complete
       ? read.turns
-      : await newest(checkpoint, limit, budget);
+      : await newest(
+          within(checkpoint, limit, budget),
+          checkpoint?.covers ?? null,
+        );
     return prefix(checkpoint, turns);
   },
   // Summarizes the same input a following prompt would send and saves it as the checkpoint.
@@ -97,8 +118,7 @@ export const conversation = {
       saved === null ? null : JSON.parse(saved);
     const { turns, complete } = await uncovered(
       checkpoint,
-      budget.historyTokens,
-      budget,
+      within(checkpoint, budget.historyTokens, budget),
     );
     // The foreground fallback uses the newest turns. An oldest-first batch would miss its prefix.
     if (!complete || signal.aborted) return false;
@@ -129,11 +149,10 @@ function prefix(checkpoint: Checkpoint | null, turns: Completed[]): Message[] {
   ];
 }
 
-// Reads completed turns after the checkpoint, oldest first, while the prefix fits in `limit` tokens.
+// Reads completed turns after the checkpoint, oldest first, while `keep` accepts them.
 async function uncovered(
   checkpoint: Checkpoint | null,
-  limit: number,
-  budget: ContextBudget,
+  keep: (turns: Completed[]) => boolean,
 ) {
   const turns: Completed[] = [];
   let after = checkpoint?.covers ?? null;
@@ -142,7 +161,7 @@ async function uncovered(
       await NativeTasks.readCompletedTurns(after, 20),
     );
     for (const turn of page) {
-      if (!fits(prefix(checkpoint, [...turns, turn]), limit, budget)) {
+      if (!keep([...turns, turn])) {
         return { turns, complete: false };
       }
       turns.push(turn);
@@ -152,13 +171,16 @@ async function uncovered(
   }
 }
 
-// Reads the newest completed turns after `after` that fit in `limit` tokens with the checkpoint,
-// oldest first.
+// Whether turns fit in `limit` tokens with the checkpoint.
+const within =
+  (checkpoint: Checkpoint | null, limit: number, budget: ContextBudget) =>
+  (turns: Completed[]) =>
+    fits(prefix(checkpoint, turns), limit, budget);
+
+// Reads the newest completed turns after `after` that `keep` accepts, oldest first.
 async function newest(
-  checkpoint: Checkpoint | null,
-  limit: number,
-  budget: ContextBudget,
-  after = checkpoint?.covers ?? null,
+  keep: (turns: Completed[]) => boolean,
+  after: string | null,
   owner?: string,
 ) {
   const turns: Completed[] = [];
@@ -171,15 +193,21 @@ async function newest(
       }
       if (turn.status !== 'COMPLETED' || (owner && turn.owner !== owner))
         continue;
-      if (!fits(prefix(checkpoint, [turn, ...turns]), limit, budget)) {
-        return turns;
-      }
+      if (!keep([turn, ...turns])) return turns;
       turns.unshift(turn);
     }
     if (page.length < 20) return turns;
     before = page[page.length - 1].id;
   }
 }
+
+const summaryInput = (
+  checkpoint: Checkpoint | null,
+  turns: Completed[],
+): Message[] => [
+  ...prefix(checkpoint, turns),
+  { role: 'user', content: summaryRequest },
+];
 
 // Asks for a summary of the same prefix and saves it with its coverage. Returns null and keeps the
 // current checkpoint when the reply is not a lone finish call, `signal` aborted or saving fails.
@@ -191,10 +219,7 @@ async function compact(
   budget: ContextBudget,
   signal?: AbortSignal,
 ): Promise<Checkpoint | null> {
-  const input: Message[] = [
-    ...prefix(checkpoint, turns),
-    { role: 'user', content: summaryRequest },
-  ];
+  const input = summaryInput(checkpoint, turns);
   if (
     signal?.aborted ||
     !turns.length ||

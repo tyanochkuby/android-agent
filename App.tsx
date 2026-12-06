@@ -24,13 +24,16 @@ import { chatgpt } from './src/chatgpt';
 import type { Account, Connection } from './src/chatgpt';
 import { companion, companionAvailable } from './src/companion';
 import { conversation } from './src/conversation';
-import type { GoogleApp } from './src/agent';
+import type { GoogleApp, Memory } from './src/agent';
 import { googleAccount } from './src/google';
+import { memories } from './src/memories';
 import type { Outcome, Turn } from './src/conversation';
 import {
   ask,
   compactor,
   connectedModel,
+  dreamer,
+  dreamNow,
   exclusive,
   prompts,
   recoverChatGPTConnection,
@@ -64,6 +67,7 @@ export default function App() {
   // Whether the accessibility service other-app actions need is on; null until read.
   const [appControl, setAppControl] = useState<boolean | null>(null);
   const [toolMode, setToolMode] = useState(false);
+  const [dreamStatus, setDreamStatus] = useState('');
   const [answer, setAnswer] = useState('');
   const [history, setHistory] = useState<Turn[]>([]);
   const [olderPage, setOlderPage] = useState<boolean | null>(null);
@@ -249,10 +253,10 @@ export default function App() {
   const contextWindow = session?.contextWindow ?? null;
   useEffect(() => {
     if (!sessionId || !shareHistory || pending) return;
-    const budget = contextBudget(contextWindow);
     const live = { id: sessionId, contextWindow, chatgpt: direct };
     const compactWhenIdle = () =>
-      compactor.start(signal => {
+      compactor.start(async signal => {
+        const budget = contextBudget(contextWindow, await memories.list());
         const model = connectedModel(
           pairingCode,
           live,
@@ -282,6 +286,34 @@ export default function App() {
       compactor.stop();
     };
   }, [sessionId, direct, contextWindow, shareHistory, pending, pairingCode]);
+
+  // While connected, idle and in the foreground, the agent dreams over new turns to update its memories.
+  useEffect(() => {
+    if (!sessionId || pending) return;
+    const dreamWhenIdle = () => dreamer.start(signal => dreamNow(signal, true));
+    if (AppState.currentState === 'active') dreamWhenIdle();
+    const subscription = AppState.addEventListener('change', state =>
+      state === 'active' ? dreamWhenIdle() : dreamer.stop(),
+    );
+    return () => {
+      subscription.remove();
+      dreamer.stop();
+    };
+  }, [sessionId, pending]);
+
+  function dreamFromSettings() {
+    setDreamStatus('Dreaming…');
+    exclusive(() => dreamNow(new AbortController().signal))?.then(
+      counts =>
+        setDreamStatus(
+          counts
+            ? `Learned ${counts.added}, updated ${counts.updated}, forgot ${counts.forgotten}.`
+            : 'Nothing new to dream about.',
+        ),
+      error =>
+        setDreamStatus(error instanceof Error ? error.message : 'Try again.'),
+    );
+  }
 
   function handle(operation: () => Promise<Task | null | void>) {
     if (prompts.busy) return;
@@ -481,7 +513,7 @@ export default function App() {
   const unsaved = prompts.unsaved;
   const connectionText = !connected
     ? 'Not connected'
-    : `${direct ? 'ChatGPT' : 'Companion'} · Memory ${
+    : `${direct ? 'ChatGPT' : 'Companion'} · History ${
         shareHistory ? 'on' : 'off'
       }`;
   const waitHint = loading
@@ -569,7 +601,7 @@ export default function App() {
                   </Text>
                 </View>
                 <Toggle
-                  label="Memory"
+                  label="History"
                   hint={
                     shareHistory
                       ? 'Replies use the whole saved conversation until this connection ends.'
@@ -627,6 +659,8 @@ export default function App() {
             )}
             {feedback}
           </View>
+
+          <MemoryPanel />
 
           <GooglePanel />
 
@@ -789,6 +823,13 @@ export default function App() {
                 disabled={busy}
                 onPress={() => setToolMode(value => !value)}
               />
+              <Button
+                label="Dream now"
+                variant="secondary"
+                disabled={busy || !connected}
+                onPress={dreamFromSettings}
+              />
+              {!!dreamStatus && <Text style={styles.body}>{dreamStatus}</Text>}
             </View>
           )}
         </ScrollView>
@@ -1094,6 +1135,69 @@ const googleAppLabels: Record<GoogleApp, { label: string; hint: string }> = {
     hint: 'Search and read mail, write drafts, label and trash messages. It can’t send mail.',
   },
 };
+
+// A YYYY-MM-DD date as a short day, such as 6 Dec.
+function formatDay(date: string) {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+  });
+}
+
+// What the agent remembers about the user, each with a button to forget it.
+function MemoryPanel() {
+  const [saved, setSaved] = useState<Memory[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    memories.list().then(setSaved, () => {});
+    return memories.subscribe(setSaved);
+  }, []);
+  return (
+    <View style={styles.panel}>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>
+        Memories
+      </Text>
+      <Text style={styles.body}>
+        {saved.length
+          ? 'The agent gets these with every request, typed or spoken. It also learns from your conversations while Android Agent is idle.'
+          : 'Ask the agent to remember something, like “Remember that I take my coffee black”. It also learns from your conversations while Android Agent is idle, and gets its memories with every request.'}
+      </Text>
+      {saved.map(memory => (
+        <View key={memory.id} style={styles.row}>
+          <View style={styles.grow}>
+            <Text style={styles.label}>{memory.text}</Text>
+            {!!memory.learned && (
+              <Text style={styles.hint}>
+                Learned {formatDay(memory.learned)}
+              </Text>
+            )}
+          </View>
+          <TextButton
+            label="Forget"
+            accessibilityLabel={`Forget ${memory.text}`}
+            muted
+            onPress={() => {
+              setError('');
+              memories
+                .forget(memory.id)
+                .catch(cause =>
+                  setError(
+                    cause instanceof Error ? cause.message : 'Try again.',
+                  ),
+                );
+            }}
+          />
+        </View>
+      ))}
+      {!!error && (
+        <Text accessibilityLiveRegion="polite" style={styles.error}>
+          {error}
+        </Text>
+      )}
+    </View>
+  );
+}
 
 // Signs in to the Google account the agent uses for Google Tasks, and turns other Google apps on and off.
 function GooglePanel() {

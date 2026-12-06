@@ -1,6 +1,7 @@
 import { localTime } from './agent';
 import type { AgentTools, Screenshot } from './agent';
 import { googleTools } from './google';
+import { memories } from './memories';
 import NativeTasks from './native/NativeTasks';
 
 let nextDeadline = 0;
@@ -44,12 +45,19 @@ export const timerTools = {
     withRemaining(JSON.parse(await NativeTasks.cancelTimer(id))),
 };
 
+export const memoryTools = {
+  listMemories: memories.list,
+  remember: memories.remember,
+  forget: memories.forget,
+};
+
 // A `grant` is the screen sharing the user allowed for a voice request; without one, UI sessions need
 // Android Agent in front.
 export const agentTools = (grant: string | null = null): AgentTools => ({
   inferenceDeadline,
   ...clock,
   ...timerTools,
+  ...memoryTools,
   ...googleTools,
   findApps: async name => JSON.parse(await NativeTasks.findApps(name)),
   openSettings: page => NativeTasks.openSettingsPage(page, grant),

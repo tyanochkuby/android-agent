@@ -16,6 +16,8 @@ jest.mock('../src/native/NativeTasks', () => ({
     failTurn: jest.fn(),
     readSettings: jest.fn(),
     saveSettings: jest.fn(),
+    readMemories: jest.fn(async () => null),
+    saveMemories: jest.fn(async () => {}),
     finishVoiceTurn: jest.fn(),
     acceptVoiceReply: jest.fn(async () => 'true'),
     startTimer: jest.fn(async () =>

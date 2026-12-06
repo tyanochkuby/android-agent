@@ -202,6 +202,42 @@ test('skips summarizing when the summary request itself is over the limit', asyn
   expect(input).toHaveLength(20);
 });
 
+test('summarizes a turn longer than the history budget when the summary request fits', async () => {
+  add(2);
+  turns[0].prompt = 'x'.repeat(3_600);
+  const model = summarize();
+
+  const input = await conversation.context(model, budget);
+
+  expect(model).toHaveBeenCalledTimes(1);
+  expect(checkpoints).toHaveLength(1);
+  expect(input[0].content).toContain('user owns a dog named Rex');
+  expect(requestSize(input).tokens).toBeLessThanOrEqual(budget.historyTokens);
+});
+
+test('summarizes past a long turn only as many turns as fit with the summary request', async () => {
+  add(2);
+  turns[0].prompt = 'x'.repeat(3_600);
+  turns[1].prompt = 'y'.repeat(1_000);
+  const history = turns.flatMap<Message>(turn => [
+    { role: 'user', content: turn.prompt },
+    { role: 'assistant', content: turn.reply! },
+  ]);
+  const model = summarize();
+
+  await conversation.context(model, {
+    ...budget,
+    requestTokens: Infinity,
+    payloadBytes: requestSize(history).bytes,
+  });
+
+  expect(model).toHaveBeenCalledTimes(1);
+  expect(model.mock.calls[0][1]).toHaveLength(3);
+  expect(checkpoints).toEqual([
+    { summary: 'Earlier: user owns a dog named Rex.', covers: '1' },
+  ]);
+});
+
 test('past the hard limit without a summary, sends the newest turns that fit', async () => {
   const model = jest.fn().mockRejectedValue(new Error('offline'));
   add(30);
@@ -267,7 +303,7 @@ test('successive model calls reuse the previous request as a prefix, across comp
       },
     ]);
   });
-  const tools = {} as AgentTools;
+  const tools = { listMemories: async () => [] } as unknown as AgentTools;
   // Stands in for App: save the prompt, build context, run, save the reply.
   async function ask(prompt: string) {
     const input = await conversation.context(model, budget);

@@ -1,5 +1,11 @@
 import type { AgentTools } from './agent';
-import { agentTools, clock, inferenceDeadline, timerTools } from './agentTools';
+import {
+  agentTools,
+  clock,
+  inferenceDeadline,
+  memoryTools,
+  timerTools,
+} from './agentTools';
 import { googleTools } from './google';
 import NativeTasks from './native/NativeTasks';
 import { ask, exclusive } from './prompts';
@@ -16,6 +22,7 @@ const textOnly: AgentTools = {
   inferenceDeadline,
   ...clock,
   ...timerTools,
+  ...memoryTools,
   ...googleTools,
   openApp: refuse,
   observeUi: refuse,

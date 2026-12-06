@@ -50,6 +50,9 @@ export interface Spec extends TurboModule {
   isAppControlOn(): Promise<boolean>;
   readSettings(): Promise<string | null>;
   saveSettings(settings: string): Promise<void>;
+  // The agent's memories as a JSON list, or null before the first one.
+  readMemories(): Promise<string | null>;
+  saveMemories(memories: string): Promise<void>;
   speechModelStatus(): Promise<string | null>;
   installSpeechModel(): Promise<void>;
   chatgptStatus(): Promise<string | null>;
