@@ -56,6 +56,12 @@ export const conversation = {
       await newest(null, budget.historyTokens, budget, since, owner),
     );
   },
+  // The newest completed turns of `owner` after `after` that fit the history budget, oldest first.
+  completedSince: (
+    after: string | null,
+    owner: string,
+    budget: ContextBudget,
+  ) => newest(null, budget.historyTokens, budget, after, owner),
   // Saves the prompt as a running turn and returns its ID.
   start: (prompt: string, attempt: string, owner: string | null) =>
     NativeTasks.startTurn(prompt, attempt, owner),

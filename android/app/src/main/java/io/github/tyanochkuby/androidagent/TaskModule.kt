@@ -165,6 +165,18 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     null
   }
 
+  // Kept apart from the settings, which a disconnect rewrites.
+  private val memories = context.getSharedPreferences(MEMORIES, Context.MODE_PRIVATE)
+
+  override fun readMemories(promise: Promise) = respond(promise) {
+    memories.getString(MEMORIES, null)
+  }
+
+  override fun saveMemories(memories: String, promise: Promise) = respond(promise) {
+    check(this.memories.edit().putString(MEMORIES, memories).commit()) { "Could not save the memories." }
+    null
+  }
+
   private val speechModel by lazy { SpeechModel(application) }
 
   override fun speechModelStatus(promise: Promise) = respond(promise) {
@@ -596,6 +608,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   companion object {
     private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     private const val SETTINGS = "settings"
+    private const val MEMORIES = "memories"
     internal fun hasSavedConnection(context: Context): Boolean = runCatching {
       val saved = context.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).getString(SETTINGS, null)
         ?: return false

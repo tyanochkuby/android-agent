@@ -22,6 +22,11 @@ function device() {
     addTask: jest.fn<ReturnType<AgentTools['addTask']>, [NewTask]>(),
     listTasks: jest.fn<ReturnType<AgentTools['listTasks']>, [boolean]>(),
     completeTask: jest.fn<ReturnType<AgentTools['completeTask']>, [string]>(),
+    listMemories: jest
+      .fn<ReturnType<AgentTools['listMemories']>, []>()
+      .mockResolvedValue([]),
+    remember: jest.fn<ReturnType<AgentTools['remember']>, [string]>(),
+    forget: jest.fn<ReturnType<AgentTools['forget']>, [string]>(),
     loadGoogleTools: jest.fn<
       ReturnType<AgentTools['loadGoogleTools']>,
       [GoogleApp, string[]]
@@ -184,6 +189,71 @@ test('loads and calls Google tools with screen sharing off', async () => {
     toolResults: [{ tool: 'load_tools', result: { tools: [listEvents] } }],
   });
   expect(model.mock.calls[2][1].at(-1)!.screenData).toBeUndefined();
+});
+
+test('sends memories before the conversation', async () => {
+  const tools = device();
+  tools.listMemories.mockResolvedValue([
+    { id: 'm-tea001', text: 'Favourite tea is genmaicha' },
+  ]);
+  const model = jest
+    .fn<ReturnType<Model>, Parameters<Model>>()
+    .mockResolvedValue('[{"tool":"finish","message":"Genmaicha."}]');
+  const history = [
+    { role: 'user' as const, content: 'Hi' },
+    { role: 'assistant' as const, content: 'Hello.' },
+  ];
+
+  await runAgent('What tea do I like?', model, tools, false, history);
+
+  expect(model.mock.calls[0][1].map(message => message.content)).toEqual([
+    'What you remember about the user:\n- m-tea001: Favourite tea is genmaicha',
+    'Hi',
+    'Hello.',
+    'What tea do I like?',
+  ]);
+});
+
+test('leaves the input alone without memories', async () => {
+  const tools = device();
+  const model = jest
+    .fn<ReturnType<Model>, Parameters<Model>>()
+    .mockResolvedValue('[{"tool":"finish","message":"Hi."}]');
+
+  await runAgent('Hello', model, tools);
+
+  expect(model.mock.calls[0][1]).toEqual([{ role: 'user', content: 'Hello' }]);
+});
+
+test('remembers and forgets with screen sharing off', async () => {
+  const tools = device();
+  tools.remember.mockResolvedValue({ id: 'm-tea001', text: 'Likes genmaicha' });
+  tools.forget.mockResolvedValue({ id: 'm-old001', text: 'Likes sencha' });
+  const model = decisions(
+    { tool: 'remember', text: '  Likes genmaicha ' },
+    { tool: 'forget', id: 'm-old001' },
+    { tool: 'finish', message: 'Saved.' },
+  );
+
+  await expect(runAgent('I switched to genmaicha', model, tools)).resolves.toBe(
+    'Saved.',
+  );
+  expect(tools.remember).toHaveBeenCalledWith('Likes genmaicha');
+  expect(tools.forget).toHaveBeenCalledWith('m-old001');
+});
+
+test('rejects memories it may not save', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'remember', text: ' ' },
+    { tool: 'remember', text: 'x'.repeat(201) },
+    { tool: 'forget', id: 'tea' },
+    { tool: 'finish', message: 'Sorry.' },
+  );
+
+  await expect(runAgent('Remember this', model, tools)).resolves.toBe('Sorry.');
+  expect(tools.remember).not.toHaveBeenCalled();
+  expect(tools.forget).not.toHaveBeenCalled();
 });
 
 test('calls Gmail tools', async () => {

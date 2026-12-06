@@ -267,7 +267,7 @@ test('successive model calls reuse the previous request as a prefix, across comp
       },
     ]);
   });
-  const tools = {} as AgentTools;
+  const tools = { listMemories: async () => [] } as unknown as AgentTools;
   // Stands in for App: save the prompt, build context, run, save the reply.
   async function ask(prompt: string) {
     const input = await conversation.context(model, budget);

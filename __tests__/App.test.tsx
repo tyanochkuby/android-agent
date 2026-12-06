@@ -8,6 +8,7 @@ import * as companionModule from '../src/companion';
 import { companion, CompanionConnectionEnded } from '../src/companion';
 import { instructions } from '../src/agent';
 import type { Model } from '../src/agent';
+import { dreamDelayMs } from '../src/dream';
 import { idleDelayMs } from '../src/idleCompaction';
 import { voiceTurn } from '../src/voice';
 import { settings } from '../src/settings';
@@ -56,6 +57,8 @@ jest.mock('../src/native/NativeTasks', () => ({
     failTurn: jest.fn(),
     readSettings: jest.fn(),
     saveSettings: jest.fn(),
+    readMemories: jest.fn(async () => null),
+    saveMemories: jest.fn(async () => {}),
     finishVoiceTurn: jest.fn(),
     acceptVoiceReply: jest.fn(async () => 'true'),
     speechModelStatus: jest.fn(async () => null),
@@ -109,6 +112,7 @@ beforeEach(() => {
   jest.mocked(NativeTasks.saveSettings).mockImplementation(async value => {
     storedSettings = value;
   });
+  jest.mocked(NativeTasks.readMemories).mockResolvedValue(null);
   submit.mockReset();
   read.mockReset();
   resume.mockReset();
@@ -188,7 +192,7 @@ async function connectCompanion(model: jest.Mock) {
     liveModel: jest.fn(),
   } satisfies ReturnType<typeof companion>);
   await pair('a'.repeat(32));
-  await toggleMemory();
+  await toggleHistory();
   return bridge;
 }
 
@@ -209,9 +213,9 @@ async function pair(code: string) {
   await backToChat();
 }
 
-async function toggleMemory() {
+async function toggleHistory() {
   await openSettings();
-  await fireEvent.press(screen.getByRole('switch', { name: 'Memory' }));
+  await fireEvent.press(screen.getByRole('switch', { name: 'History' }));
   await backToChat();
 }
 
@@ -415,7 +419,7 @@ test('signs in with ChatGPT on the phone and answers on that account', async () 
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
     );
-    expect(screen.getByText('ChatGPT · Memory off')).toBeTruthy();
+    expect(screen.getByText('ChatGPT · History off')).toBeTruthy();
     await ask('Hi');
     expect(screen.getByText('Hello from ChatGPT.')).toBeTruthy();
     expect(NativeTasks.chatgptRespond).toHaveBeenCalledWith(
@@ -505,6 +509,37 @@ test('signs in to Google Tasks from Settings and signs out', async () => {
   ).toBeTruthy();
 });
 
+test('lists memories in Settings and forgets one', async () => {
+  jest.mocked(NativeTasks.readMemories).mockResolvedValue(
+    JSON.stringify({
+      memories: [
+        { id: 'm-tea001', text: 'Likes genmaicha' },
+        { id: 'm-cof001', text: 'Takes coffee black', learned: '2026-12-06' },
+      ],
+      dreamt: '3',
+    }),
+  );
+  await render(<App />);
+  await openSettings();
+  expect(screen.getByText('Likes genmaicha')).toBeTruthy();
+
+  await fireEvent.press(
+    screen.getByRole('button', { name: 'Forget Likes genmaicha' }),
+  );
+
+  expect(screen.getByText(/^Learned /)).toBeTruthy();
+  expect(NativeTasks.saveMemories).toHaveBeenCalledWith(
+    JSON.stringify({
+      memories: [
+        { id: 'm-cof001', text: 'Takes coffee black', learned: '2026-12-06' },
+      ],
+      dreamt: '3',
+    }),
+  );
+  expect(screen.queryByText('Likes genmaicha')).toBeNull();
+  expect(screen.getByText('Takes coffee black')).toBeTruthy();
+});
+
 test('turns Google apps on and off from Settings', async () => {
   jest.mocked(NativeTasks.googleAccount).mockResolvedValueOnce('me@gmail.com');
   await render(<App />);
@@ -592,7 +627,7 @@ describe('history without sharing', () => {
     await fireEvent.press(
       screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
     );
-    await toggleMemory();
+    await toggleHistory();
     let expire = () => {};
     jest.mocked(NativeTasks.waitForInferenceDeadline).mockImplementationOnce(
       () =>
@@ -705,7 +740,7 @@ describe('history without sharing', () => {
     );
     await openSettings();
     expect(
-      screen.getByRole('switch', { name: 'Memory' }).props.accessibilityState
+      screen.getByRole('switch', { name: 'History' }).props.accessibilityState
         .checked,
     ).toBe(false);
     await backToChat();
@@ -736,7 +771,7 @@ describe('history without sharing', () => {
       .mockResolvedValue('[{"tool":"finish","message":"Companion reply."}]');
     const bridge = await connectCompanion(companionModel);
     try {
-      await toggleMemory();
+      await toggleHistory();
       await ask('Companion-only prompt');
       companionModel.mockRejectedValueOnce(
         new Error('Companion disconnected.'),
@@ -1017,12 +1052,15 @@ describe('idle compaction', () => {
     input: Parameters<Model>[1];
     reply: (summary: string) => void;
   }[];
+  // Dreams run in the same idle window; they answer at once and are kept apart from summaries.
+  let dreams: Parameters<Model>[1][];
 
   // The preset's AppState mock reports no state; the app is in the foreground here.
   const mockedState = AppState.currentState;
   beforeEach(() => {
     jest.useFakeTimers();
     summaries = [];
+    dreams = [];
     jest.mocked(NativeTasks.saveCheckpoint).mockReset();
     AppState.currentState = 'active';
   });
@@ -1044,22 +1082,68 @@ describe('idle compaction', () => {
         return '[{"tool":"finish","message":"Done."}]';
       },
       liveModel: (signal: AbortSignal) => (_instructions, input) =>
-        new Promise<string>(resolve =>
-          summaries.push({
-            signal,
-            input,
-            reply: summary =>
-              resolve(JSON.stringify([{ tool: 'finish', message: summary }])),
-          }),
-        ),
+        input.at(-1)!.content.startsWith('Memories:')
+          ? Promise.resolve(dream(input))
+          : new Promise<string>(resolve =>
+              summaries.push({
+                signal,
+                input,
+                reply: summary =>
+                  resolve(
+                    JSON.stringify([{ tool: 'finish', message: summary }]),
+                  ),
+              }),
+            ),
     }));
     await pair('a'.repeat(32));
-    await toggleMemory();
+    await toggleHistory();
     return bridge;
+  }
+
+  function dream(input: Parameters<Model>[1]) {
+    dreams.push(input);
+    const changes = { add: ['Has a dog named Rex'], update: [], forget: [] };
+    return JSON.stringify([
+      { tool: 'finish', message: JSON.stringify(changes) },
+    ]);
   }
 
   const idle = (ms = idleDelayMs) =>
     act(() => jest.advanceTimersByTimeAsync(ms));
+
+  test('dreams on the live connection 30 seconds after a turn', async () => {
+    // Dreaming started before this turn.
+    jest
+      .mocked(NativeTasks.readMemories)
+      .mockResolvedValue('{"memories":[],"dreamt":"0"}');
+    await render(<App />);
+    const bridge = await connect(1_000);
+    try {
+      await ask('Remember my dog Rex.');
+      await idle(dreamDelayMs - 1);
+      expect(dreams).toHaveLength(0);
+      await idle(1);
+
+      expect(dreams).toHaveLength(1);
+      expect(dreams[0].slice(0, 2)).toEqual([
+        { role: 'user', content: 'Remember my dog Rex.' },
+        { role: 'assistant', content: 'Done.' },
+      ]);
+      expect(
+        JSON.parse(jest.mocked(NativeTasks.saveMemories).mock.calls.at(-1)![0]),
+      ).toEqual({
+        memories: [
+          expect.objectContaining({
+            text: 'Has a dog named Rex',
+            learned: expect.any(String),
+          }),
+        ],
+        dreamt: expect.any(String),
+      });
+    } finally {
+      bridge.mockRestore();
+    }
+  });
 
   test('summarizes on the live connection two minutes after a large turn', async () => {
     await render(<App />);
@@ -1123,7 +1207,7 @@ describe('idle compaction', () => {
   });
 
   test.each([
-    ['memory is turned off', toggleMemory],
+    ['history is turned off', toggleHistory],
     [
       'the companion disconnects',
       async () => {

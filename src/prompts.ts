@@ -10,6 +10,7 @@ import { chatgpt } from './chatgpt';
 import { companion, CompanionConnectionEnded } from './companion';
 import { conversation } from './conversation';
 import type { Outcome } from './conversation';
+import { dream, idleDreamer } from './dream';
 import { idleCompactor } from './idleCompaction';
 import { settings } from './settings';
 import type { Session } from './settings';
@@ -23,6 +24,7 @@ let unsaved: { id: string; outcome: Outcome } | null = null;
 const listeners = new Set<() => void>();
 
 export const compactor = idleCompactor();
+export const dreamer = idleDreamer();
 
 export const prompts = {
   get busy() {
@@ -49,6 +51,7 @@ function changed() {
 export function exclusive<T>(operation: () => Promise<T>) {
   if (current) return undefined;
   compactor.stop();
+  dreamer.stop();
   const run = Promise.resolve()
     .then(operation)
     .finally(() => {
@@ -96,6 +99,35 @@ export function connectedModel(
 // companion's account is unknown, and pairing again drops the scope.
 function historyOwner(session: Session) {
   return `${session.chatgpt ? 'chatgpt' : 'companion'}:${session.id}`;
+}
+
+// Dreams over the saved connection's turns since the last dream. With `live`, it is background work that
+// `live` cancels, and the companion runs it only on an already open connection.
+export async function dreamNow(signal: AbortSignal, live = false) {
+  const { session, pairingCode } = await settings.read();
+  if (!session) throw new Error('Sign in with ChatGPT in Android Agent.');
+  const owner = historyOwner(session);
+  const budget = contextBudget(session.contextWindow);
+  const model = connectedModel(
+    pairingCode,
+    session,
+    undefined,
+    live ? signal : undefined,
+  );
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    '0',
+  )}-${String(now.getDate()).padStart(2, '0')}`;
+  return dream(
+    model,
+    {
+      latestId: conversation.latestId,
+      turnsAfter: after => conversation.completedSince(after, owner, budget),
+    },
+    signal,
+    today,
+  );
 }
 
 async function save(id: string, outcome: Outcome) {
