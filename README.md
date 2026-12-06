@@ -61,22 +61,22 @@ Debug builds only: in **Settings** › **Companion**, enter the pairing code the
 
 ### Google
 
-The agent can add, list and complete tasks in your Google Tasks. A task with a date and time is a reminder: Google notifies you then, on every device signed in to your Google account. Once you turn it on, it can also use Google Calendar. It reaches them through Google's [Workspace MCP servers](https://developers.google.com/workspace/guides/mcp-server-tools) with access that Google Play services grants on the phone, so it needs a Google account on the device.
+The agent can add, list and complete tasks in your Google Tasks. A task with a date and time is a reminder: Google notifies you then, on every device signed in to your Google account. Once you turn them on, it can also use Google Calendar and Gmail. It reaches them through Google's [Workspace MCP servers](https://developers.google.com/workspace/guides/mcp-server-tools) with access that Google Play services grants on the phone, so it needs a Google account on the device.
 
 Set up a Google Cloud project once:
 
 1. Open Google Cloud's [quick setup for personal use](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true) and finish it. It creates a personal-mode project with the Workspace APIs and their MCP servers on. It also creates a web client, which Android Agent doesn't use.
 2. In that project, under **Google Auth Platform** › **Clients**, create an **Android** client for package `io.github.tyanochkuby.androidagent` with the SHA-1 of the key that signs your build. For debug builds that's `keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android`. Tick **Use this client for an AI-powered agent**.
 3. In Android Agent, open **Settings** › **Google** › **Sign in with Google**, pick your account and allow Tasks access.
-4. To use Calendar, turn on **Google Calendar** in the same panel and allow the access Google asks for.
+4. To use Calendar or Gmail, turn on **Google Calendar** or **Gmail** in the same panel and allow the access Google asks for.
 
-A personal-mode project only works for the Google account that created it and needs no app verification. Signing out in **Settings** revokes the access.
+A personal-mode project only works for the Google account that created it and needs no app verification. Google marks it unverified and warns about Gmail access, which you can accept for your own account. In personal mode Gmail can't send, reply or forward, so the agent writes a draft for you to send. Signing out in **Settings** revokes the access.
 
 ### Try it
 
 1. Try `Set a pasta timer for 2 minutes and 17 seconds`. A **Pasta** countdown notification appears with a **Cancel** button, and `How long is left on my pasta timer?` reads the remaining time back. When it ends, it rings on the alarm volume until you tap **Dismiss**, open the notification shade or, on Android 8 and later, 5 minutes pass.
 2. After signing in to Google Tasks, try `Remind me to water the plants in 10 minutes`. The task appears in Google Tasks with today's date and that time, and Google notifies you then. `What's on my list?` reads your open tasks back, and `I watered them` marks it done.
-3. With Google Calendar on, try `What do I have tomorrow?` or `Find an hour for a run on Saturday and add it`.
+3. With Google Calendar on, try `What do I have tomorrow?` or `Find an hour for a run on Saturday and add it`. With Gmail on, try `Any mail from the bank this week?` or `Draft a reply to the last email from Anna saying I'll call tomorrow`.
 4. For Maps, enable **Android Agent window verification** through **Open accessibility settings** in **Settings** first. Back in the chat, turn on **Use other apps** and send `In Google Maps, open directions to Warsaw Central Station and stop at the route preview`. Keep Maps in the foreground while the agent works, then return to Android Agent for its reply. The UI session expires after one minute.
 
 Each model reply is an ordered list of tool calls, and the results go back to the model for the next step. A prompt gets one foreground UI session. Timers and Google apps work without screen sharing, from typed and spoken prompts. Each prompt carries the phone's local date and time, so the agent can resolve `tomorrow` or `at 5`.

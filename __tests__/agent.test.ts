@@ -186,6 +186,20 @@ test('loads and calls Google tools with screen sharing off', async () => {
   expect(model.mock.calls[2][1].at(-1)!.screenData).toBeUndefined();
 });
 
+test('calls Gmail tools', async () => {
+  const tools = device();
+  tools.callGoogle.mockResolvedValue({ labels: [{ name: 'INBOX' }] });
+  const model = decisions(
+    { tool: 'google', app: 'gmail', name: 'list_labels', arguments: {} },
+    { tool: 'finish', message: 'You have one label.' },
+  );
+
+  await expect(runAgent('How many labels?', model, tools)).resolves.toBe(
+    'You have one label.',
+  );
+  expect(tools.callGoogle).toHaveBeenCalledWith('gmail', 'list_labels', {});
+});
+
 test('rejects Google tools the agent may not use', async () => {
   const tools = device();
   const model = decisions(
@@ -194,6 +208,12 @@ test('rejects Google tools the agent may not use', async () => {
       app: 'calendar',
       name: 'delete_event',
       arguments: { eventId: 'e1' },
+    },
+    {
+      tool: 'google',
+      app: 'gmail',
+      name: 'create_filter',
+      arguments: { criteria: {} },
     },
     { tool: 'load_tools', app: 'drive', names: ['search_files'] },
     { tool: 'finish', message: 'Sorry.' },

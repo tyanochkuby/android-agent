@@ -1089,6 +1089,10 @@ const googleAppLabels: Record<GoogleApp, { label: string; hint: string }> = {
     label: 'Google Calendar',
     hint: 'Read and change your events, answer invitations and find free time.',
   },
+  gmail: {
+    label: 'Gmail',
+    hint: 'Search and read mail, write drafts, label and trash messages. It can’t send mail.',
+  },
 };
 
 // Signs in to the Google account the agent uses for Google Tasks, and turns other Google apps on and off.
