@@ -29,29 +29,52 @@ beforeEach(() => {
   jest
     .mocked(NativeTasks.readConversation)
     .mockResolvedValue(JSON.stringify([{ ...turn(900), status: 'RUNNING' }]));
+  jest.mocked(NativeTasks.readSessions).mockResolvedValue('[]');
 });
 
-test('lists the sessions before the current one, or nothing without any', async () => {
+const berlin = {
+  id: '812',
+  startedAt: at,
+  endedAt: at,
+  turns: 6,
+  prompt: 'Plan a trip',
+  title: 'Berlin move and dinner ideas',
+  summary: 'Planned the move date and asked for vegetarian recipes.',
+};
+
+test('lists the sessions before the current one by name or first prompt, or nothing without any', async () => {
   jest.mocked(NativeTasks.readSessions).mockResolvedValueOnce('[]');
   expect(await sessionIndex()).toEqual([]);
 
   jest.mocked(NativeTasks.readSessions).mockResolvedValueOnce(
     JSON.stringify([
+      berlin,
       {
-        id: '812',
+        id: '700',
         startedAt: at,
         endedAt: at,
-        turns: 6,
+        turns: 2,
         prompt: `Plan a trip\nto ${'Berlin '.repeat(20)}`,
+        title: null,
+        summary: null,
       },
-      { id: '1', startedAt: null, endedAt: null, turns: 1, prompt: 'Hi' },
+      {
+        id: '1',
+        startedAt: null,
+        endedAt: null,
+        turns: 1,
+        prompt: 'Hi',
+        title: null,
+        summary: null,
+      },
     ]),
   );
   expect(await sessionIndex()).toEqual([
     {
       role: 'user',
       content: `Earlier sessions, newest first. read_session reads one and search_history searches them all.
-- 812 · ${when}, 6 turns: "Plan a trip to ${'Berlin '.repeat(20).slice(0, 65)}…"
+- 812 · ${when}, 6 turns: Berlin move and dinner ideas. Planned the move date and asked for vegetarian recipes.
+- 700 · ${when}, 2 turns: "Plan a trip to ${'Berlin '.repeat(20).slice(0, 65)}…"
 - 1 · earlier, 1 turn: "Hi"`,
     },
   ]);
@@ -82,13 +105,29 @@ test('reads a session in pages of 20 turns', async () => {
   expect(first).not.toContain('Prompt 21');
   expect(first).toMatch(/More turns follow. Read them with "after":"20".$/);
 
+  jest.mocked(NativeTasks.readSessions).mockClear();
   const second = await readSession('812', '20');
   expect(second).toMatch(/^Session 812 after turn 20:\n\n/);
   expect(second).toContain('Prompt 25');
   expect(second).not.toContain('More turns follow');
+  expect(NativeTasks.readSessions).not.toHaveBeenCalled();
 
   expect(await readSession('812', '25')).toBe('No more turns in session 812.');
   await expect(readSession('7')).rejects.toThrow('No session');
+});
+
+test('starts the first page with the session name', async () => {
+  jest
+    .mocked(NativeTasks.readSessionTurns)
+    .mockResolvedValue(JSON.stringify([turn(812)]));
+  jest
+    .mocked(NativeTasks.readSessions)
+    .mockResolvedValue(JSON.stringify([berlin]));
+
+  expect(await readSession('812')).toBe(
+    `Session 812: Berlin move and dinner ideas. Planned the move date and asked for vegetarian recipes.\n\n${when}\nUser: Prompt 812\nAgent: Reply 812`,
+  );
+  expect(NativeTasks.readSessions).toHaveBeenCalledWith('813', 1);
 });
 
 test('caps a page near 12,000 bytes, counting non-Latin text by its UTF-8 size', async () => {
@@ -210,9 +249,12 @@ test('shows each match with its session, time and text around the first word fou
     ]),
   );
 
+  jest
+    .mocked(NativeTasks.readSessions)
+    .mockResolvedValue(JSON.stringify([berlin]));
   expect(await searchHistory('berlin flights')).toBe(
     `Turns containing "berlin flights", newest first:
-- Session 812 · ${when}
+- Session 812 (Berlin move and dinner ideas) · ${when}
   User: …${'a'.repeat(59)} flights to Berlin ${'b'.repeat(82)}…
   Agent: Booked.`,
   );
