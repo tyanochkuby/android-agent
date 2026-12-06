@@ -134,28 +134,34 @@ test.each([
   },
 );
 
-test('finds the match for the snippet the way the phone matched it', async () => {
+test('keeps the start of both the prompt and the reply of a turn longer than a page', async () => {
   jest
-    .mocked(NativeTasks.searchTurns)
+    .mocked(NativeTasks.readSessionTurns)
     .mockResolvedValue(
-      JSON.stringify([turn(815, `${'a'.repeat(200)} ΟΣ`, 'Ok.')]),
+      JSON.stringify([turn(1, '字'.repeat(2_000), '答'.repeat(2_000))]),
     );
 
-  expect(await searchHistory('σ')).toContain(`…${'a'.repeat(58)} ΟΣ`);
+  const page = await readSession('812');
+
+  expect(page).toMatch(/User: 字+…\nAgent: 答+…$/);
+  expect(resultBytes(page)).toBeLessThan(12_300);
+  expect(resultBytes(page)).toBeGreaterThan(11_000);
 });
 
 test('shows each match with its session, time and text around the first word found', async () => {
-  jest
-    .mocked(NativeTasks.searchTurns)
-    .mockResolvedValue(
-      JSON.stringify([
-        turn(
+  jest.mocked(NativeTasks.searchTurns).mockResolvedValue(
+    JSON.stringify([
+      {
+        ...turn(
           815,
           `${'a'.repeat(100)} flights to Berlin ${'b'.repeat(200)}`,
           'Booked.',
         ),
-      ]),
-    );
+        promptMatch: 101,
+        replyMatch: null,
+      },
+    ]),
+  );
 
   expect(await searchHistory('berlin flights')).toBe(
     `Turns containing "berlin flights", newest first:

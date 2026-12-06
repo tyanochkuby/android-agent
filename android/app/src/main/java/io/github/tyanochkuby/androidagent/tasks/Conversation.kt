@@ -29,6 +29,9 @@ data class Turn(
   val owner: String? = null,
   val startedAt: Long? = null,
   val session: String? = null,
+  /** Where a search found its first term in [prompt] and [reply], when it did. */
+  val promptMatch: Int? = null,
+  val replyMatch: Int? = null,
 )
 
 /** A session with at least one completed turn: when its first and last turns started, and its first prompt. */
@@ -73,6 +76,10 @@ internal fun createConversationSchema(db: SQLiteDatabase) {
  */
 internal fun continuedSession(now: Long, session: Long, startedAt: Long): Long? =
   session.takeIf { now - startedAt < SESSION_GAP_MS }
+
+/** Where the first of [terms] starts in [text], ignoring case as [mentionsAll] does, or null. */
+internal fun firstMatch(terms: List<String>, text: String?) =
+  terms.mapNotNull { term -> text?.indexOf(term, ignoreCase = true)?.takeIf { it >= 0 } }.minOrNull()
 
 /** Whether every term appears in one of [texts], ignoring case in any script. SQLite's LIKE folds ASCII only. */
 internal fun mentionsAll(terms: List<String>, vararg texts: String?) =
@@ -208,6 +215,7 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
     val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
     require(terms.isNotEmpty() && query.length <= 200) { "Invalid search." }
     return completed("1 ORDER BY sequence DESC", limit = limit) { mentionsAll(terms, it.prompt, it.reply) }
+      .map { it.copy(promptMatch = firstMatch(terms, it.prompt), replyMatch = firstMatch(terms, it.reply)) }
   }
 
   // Reads completed turns matching [where] that [keep] accepts, up to [limit].

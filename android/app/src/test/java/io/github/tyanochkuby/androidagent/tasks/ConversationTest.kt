@@ -21,4 +21,12 @@ class ConversationTest {
     assertFalse(mentionsAll(listOf("50%_off"), "Sale: 50% off", null))
     assertFalse(mentionsAll(listOf("berlin", "anna"), "Berlin", null))
   }
+
+  @Test
+  fun `a search reports where its first term starts, matched the same way`() {
+    assertEquals(4, firstMatch(listOf("istanbul", "trip"), "Our İSTANBUL TRIP"))
+    assertEquals(0, firstMatch(listOf("σ"), "ΣΟΣ"))
+    assertNull(firstMatch(listOf("berlin"), null))
+    assertNull(firstMatch(listOf("berlin"), "Paris"))
+  }
 }

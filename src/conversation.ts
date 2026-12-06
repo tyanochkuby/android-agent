@@ -31,7 +31,11 @@ type StoredTurn = Omit<Turn, 'tasks'> & { taskIds: string[] };
 type Completed = Pick<
   Turn,
   'id' | 'prompt' | 'reply' | 'startedAt' | 'session'
->;
+> & {
+  // Where a search found its first word in the prompt and the reply, when it did.
+  promptMatch?: number | null;
+  replyMatch?: number | null;
+};
 type Checkpoint = { summary: string; covers: string };
 
 export type Outcome = { reply: string } | { failure: string };
