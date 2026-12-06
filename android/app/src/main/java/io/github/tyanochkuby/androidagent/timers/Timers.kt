@@ -38,6 +38,8 @@ internal class Timers(private val context: Context) {
     require(seconds in 1..86_400) { "Use 1 to 86400 seconds." }
     require(label == null || label.isNotBlank() && label.length <= 60) { "Use a label of up to 60 characters." }
     check(notifications.areNotificationsEnabled()) { "Allow notifications for Android Agent so timers can ring." }
+    // Android 12 lets the user revoke exact alarms, and an inexact one can ring an hour late.
+    check(exact) { "Allow Alarms & reminders for Android Agent so timers ring on time." }
     createChannels()
     if (Build.VERSION.SDK_INT >= 26) {
       // The user can block the channel, lower it to silent or pick no sound.
@@ -84,7 +86,7 @@ internal class Timers(private val context: Context) {
 
   private fun arm(timer: Timer) {
     val alarm = broadcast(RING, timer.id)
-    if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) {
+    if (exact) {
       // An alarm clock rings on time in Doze, where allow-while-idle alarms are rate limited.
       alarms.setAlarmClock(AlarmManager.AlarmClockInfo(timer.endsAt, openApp), alarm)
     } else {
@@ -139,6 +141,8 @@ internal class Timers(private val context: Context) {
 
   private val alarmSound: Uri get() = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+  private val exact get() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
 
   // Shown by the system for the next alarm clock.
   private val openApp: PendingIntent get() = PendingIntent.getActivity(

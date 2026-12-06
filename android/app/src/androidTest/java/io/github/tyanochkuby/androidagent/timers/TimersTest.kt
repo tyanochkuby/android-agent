@@ -89,9 +89,10 @@ class TimersTest {
   }
 
   // Android posts and cancels notifications asynchronously, so these wait.
-  private fun countdown(id: String) = waitFor(2_000) { shown(id)?.notification?.takeIf { it.channelId == "timers" } }
+  // Timers posts the countdown with notification ID 1 and the ringing alarm with ID 2.
+  private fun countdown(id: String) = waitFor(2_000) { shown(id)?.takeIf { it.id == 1 }?.notification }
 
-  private fun ringing(id: String) = waitFor(15_000) { shown(id)?.notification?.takeIf { it.channelId == "timer_alarms" } }
+  private fun ringing(id: String) = waitFor(15_000) { shown(id)?.takeIf { it.id == 2 }?.notification }
 
   private fun gone(id: String) = waitFor(2_000) { true.takeIf { shown(id) == null } } == true
 
