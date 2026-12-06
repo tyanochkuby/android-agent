@@ -15,6 +15,7 @@ import io.github.tyanochkuby.androidagent.tasks.TaskJournal
 import io.github.tyanochkuby.androidagent.timers.Timers
 import io.github.tyanochkuby.androidagent.google.Google
 import io.github.tyanochkuby.androidagent.google.GoogleTasks
+import io.github.tyanochkuby.androidagent.google.askApproval
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +30,7 @@ class MainApplication : Application(), ReactApplication {
   internal val screenshots by lazy { Screenshots(File(noBackupFilesDir, "screenshots")) }
 
   internal val timers by lazy { Timers(this) }
-  internal val google by lazy { Google(this) }
+  internal val google by lazy { Google(this, ::askApproval) }
   internal val googleTasks by lazy { GoogleTasks(google) }
 
   internal val chatgpt by lazy { ChatGPT(this, screenshots::read) }
