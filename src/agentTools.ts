@@ -3,6 +3,7 @@ import type { AgentTools, Screenshot } from './agent';
 import { googleTools } from './google';
 import { memories } from './memories';
 import NativeTasks from './native/NativeTasks';
+import { readSession, searchHistory } from './sessions';
 
 let nextDeadline = 0;
 export const inferenceDeadline: NonNullable<
@@ -51,6 +52,9 @@ export const memoryTools = {
   forget: memories.forget,
 };
 
+// Earlier sessions stay on the phone, so every connection, typed or spoken, can read them.
+export const historyTools = { readSession, searchHistory };
+
 // A `grant` is the screen sharing the user allowed for a voice request; without one, UI sessions need
 // Android Agent in front.
 export const agentTools = (grant: string | null = null): AgentTools => ({
@@ -58,6 +62,7 @@ export const agentTools = (grant: string | null = null): AgentTools => ({
   ...clock,
   ...timerTools,
   ...memoryTools,
+  ...historyTools,
   ...googleTools,
   findApps: async name => JSON.parse(await NativeTasks.findApps(name)),
   openSettings: page => NativeTasks.openSettingsPage(page, grant),

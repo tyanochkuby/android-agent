@@ -12,10 +12,30 @@ export type Turn = {
   detail: string | null;
   tasks: Task[];
   owner?: string | null;
+  // Milliseconds since the epoch; null for turns saved before sessions.
+  startedAt?: number | null;
+  // The ID of the session the turn belongs to, which is its first turn's ID.
+  session?: string | null;
+};
+
+// A session with completed turns: when its first and last turns started, and its first prompt.
+type SessionSummary = {
+  id: string;
+  startedAt: number | null;
+  endedAt: number | null;
+  turns: number;
+  prompt: string;
 };
 
 type StoredTurn = Omit<Turn, 'tasks'> & { taskIds: string[] };
-type Completed = Pick<Turn, 'id' | 'prompt' | 'reply'>;
+type Completed = Pick<
+  Turn,
+  'id' | 'prompt' | 'reply' | 'startedAt' | 'session'
+> & {
+  // Where a search found its first word in the prompt and the reply, when it did.
+  promptMatch?: number | null;
+  replyMatch?: number | null;
+};
 type Checkpoint = { summary: string; covers: string };
 
 export type Outcome = { reply: string } | { failure: string };
@@ -48,13 +68,31 @@ export const conversation = {
     const [latest] = await readTurns(1);
     return latest?.id ?? null;
   },
-  // Returns model input from the newest completed turns after `since` that fit the history
-  // budget, without the checkpoint, which may cover earlier turns.
-  async since(since: string | null, budget: ContextBudget, owner: string) {
-    return prefix(
-      null,
-      await newest(within(null, budget.historyTokens, budget), since, owner),
+  // The current session: the newest turn's, which is the running prompt's while one runs.
+  async session() {
+    const [latest] = await readTurns(1);
+    return latest?.session ?? null;
+  },
+  // Sessions with completed turns before the session `before`, newest first.
+  async sessions(before: string | null, limit: number) {
+    const sessions: SessionSummary[] = JSON.parse(
+      await NativeTasks.readSessions(before, limit),
     );
+    return sessions;
+  },
+  // Completed turns of `session` after the turn `after`, oldest first.
+  async sessionTurns(session: string, after: string | null, limit: number) {
+    const turns: Completed[] = JSON.parse(
+      await NativeTasks.readSessionTurns(session, after, limit),
+    );
+    return turns;
+  },
+  // Completed turns whose prompt or reply contains every word of `query`, newest first.
+  async search(query: string, limit: number) {
+    const turns: Completed[] = JSON.parse(
+      await NativeTasks.searchTurns(query, limit),
+    );
+    return turns;
   },
   // The newest completed turns of `owner` after `after` that `keep` accepts, oldest first.
   completedSince: (
@@ -65,19 +103,21 @@ export const conversation = {
   // Saves the prompt as a running turn and returns its ID.
   start: (prompt: string, attempt: string, owner: string | null) =>
     NativeTasks.startTurn(prompt, attempt, owner),
-  // Returns model input from completed turns: the checkpoint, then exact turns after its coverage.
-  // Past `budget.compactAt` estimated tokens it first summarizes that input through `model` and
-  // switches to the saved summary.
+  // Returns model input from the current session's completed turns: the checkpoint, then exact
+  // turns after its coverage. Past `budget.compactAt` estimated tokens it first summarizes that
+  // input through `model` and switches to the saved summary.
   async context(
     model: Model,
     budget: ContextBudget,
     signal?: AbortSignal,
   ): Promise<Message[]> {
     const limit = budget.historyTokens;
-    const saved = await NativeTasks.readCheckpoint();
-    let checkpoint: Checkpoint | null =
-      saved === null ? null : JSON.parse(saved);
-    let read = await uncovered(checkpoint, within(checkpoint, limit, budget));
+    const start = await sessionStart();
+    let checkpoint = start.checkpoint;
+    let read = await uncovered(
+      checkpoint?.covers ?? start.floor,
+      within(checkpoint, limit, budget),
+    );
     if (
       !read.complete ||
       requestSize(prefix(checkpoint, read.turns)).tokens > budget.compactAt
@@ -86,7 +126,7 @@ export const conversation = {
       const batch = read.turns.length
         ? read.turns
         : (
-            await uncovered(checkpoint, turns =>
+            await uncovered(checkpoint?.covers ?? start.floor, turns =>
               fits(
                 summaryInput(checkpoint, turns),
                 budget.requestTokens,
@@ -97,7 +137,7 @@ export const conversation = {
       const next = await compact(model, checkpoint, batch, budget, signal);
       if (next) {
         checkpoint = next;
-        read = await uncovered(checkpoint, within(checkpoint, limit, budget));
+        read = await uncovered(next.covers, within(next, limit, budget));
       }
     }
     // Past the limit, send the newest turns that fit without moving the checkpoint.
@@ -105,7 +145,7 @@ export const conversation = {
       ? read.turns
       : await newest(
           within(checkpoint, limit, budget),
-          checkpoint?.covers ?? null,
+          checkpoint?.covers ?? start.floor,
         );
     return prefix(checkpoint, turns);
   },
@@ -113,11 +153,9 @@ export const conversation = {
   // Drops results that arrive after cancellation. Once submitted, the local checkpoint write
   // can finish independently. Resolves whether a checkpoint was saved.
   async compactIdle(model: Model, budget: ContextBudget, signal: AbortSignal) {
-    const saved = await NativeTasks.readCheckpoint();
-    const checkpoint: Checkpoint | null =
-      saved === null ? null : JSON.parse(saved);
+    const { checkpoint, floor } = await sessionStart();
     const { turns, complete } = await uncovered(
-      checkpoint,
+      checkpoint?.covers ?? floor,
       within(checkpoint, budget.historyTokens, budget),
     );
     // The foreground fallback uses the newest turns. An oldest-first batch would miss its prefix.
@@ -149,13 +187,29 @@ function prefix(checkpoint: Checkpoint | null, turns: Completed[]): Message[] {
   ];
 }
 
-// Reads completed turns after the checkpoint, oldest first, while `keep` accepts them.
+// The turn before the current session, or null when every turn is in it, and the latest
+// checkpoint when it covers part of the current session. A checkpoint of an earlier session is
+// left behind with it.
+async function sessionStart() {
+  const session = await conversation.session();
+  const saved = await NativeTasks.readCheckpoint();
+  const checkpoint: Checkpoint | null =
+    saved === null ? null : JSON.parse(saved);
+  if (session === null) return { floor: null, checkpoint };
+  const first = BigInt(session);
+  return {
+    floor: String(first - BigInt(1)),
+    checkpoint:
+      checkpoint && BigInt(checkpoint.covers) >= first ? checkpoint : null,
+  };
+}
+
+// Reads completed turns after the turn `after`, oldest first, while `keep` accepts them.
 async function uncovered(
-  checkpoint: Checkpoint | null,
+  after: string | null,
   keep: (turns: Completed[]) => boolean,
 ) {
   const turns: Completed[] = [];
-  let after = checkpoint?.covers ?? null;
   for (;;) {
     const page: Completed[] = JSON.parse(
       await NativeTasks.readCompletedTurns(after, 20),

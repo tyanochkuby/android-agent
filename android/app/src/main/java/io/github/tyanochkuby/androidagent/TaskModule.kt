@@ -125,6 +125,24 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     taskJson.encodeToString(conversation.readCompleted(after, limit.toInt()))
   }
 
+  override fun readSessions(before: String?, limit: Double, promise: Promise) = respond(promise) {
+    require(limit in 1.0..20.0 && limit % 1 == 0.0) { "Use a limit from 1 to 20." }
+    recoverConversation()
+    taskJson.encodeToString(conversation.sessions(before, limit.toInt()))
+  }
+
+  override fun readSessionTurns(session: String, after: String?, limit: Double, promise: Promise) = respond(promise) {
+    require(limit in 1.0..20.0 && limit % 1 == 0.0) { "Use a limit from 1 to 20." }
+    recoverConversation()
+    taskJson.encodeToString(conversation.sessionTurns(session, after, limit.toInt()))
+  }
+
+  override fun searchTurns(query: String, limit: Double, promise: Promise) = respond(promise) {
+    require(limit in 1.0..20.0 && limit % 1 == 0.0) { "Use a limit from 1 to 20." }
+    recoverConversation()
+    taskJson.encodeToString(conversation.search(query, limit.toInt()))
+  }
+
   override fun readCheckpoint(promise: Promise) = respond(promise) {
     recoverConversation()
     conversation.readCheckpoint()?.let { taskJson.encodeToString(it) }
@@ -216,12 +234,8 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     chatgpt.signOut().toString()
   }
 
-  override fun chatgptRespond(
-    account: String, instructions: String, input: String, shareHistory: Boolean, promise: Promise,
-  ) = respond(promise) {
-    val reply = chatgpt.respond(account, instructions, input, { screenAccessActive(it) }) {
-      !shareHistory || canShareHistory(account)
-    }
+  override fun chatgptRespond(account: String, instructions: String, input: String, promise: Promise) = respond(promise) {
+    val reply = chatgpt.respond(account, instructions, input) { screenAccessActive(it) }
     buildJsonObject {
       put("text", reply.text)
       put("inputTokens", reply.inputTokens)
@@ -303,15 +317,6 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
       ?.let { taskJson.parseToJsonElement(it).jsonObject["session"]?.jsonObject }
     val id = checkNotNull(session?.get("id")?.jsonPrimitive?.contentOrNull) { "Sign in with ChatGPT in Android Agent." }
     return "${if (session["chatgpt"]?.jsonPrimitive?.booleanOrNull == true) "chatgpt" else "companion"}:$id"
-  }
-
-  private fun canShareHistory(account: String): Boolean {
-    val saved = preferences.getString(SETTINGS, null) ?: return false
-    val config = taskJson.parseToJsonElement(saved).jsonObject
-    if (config["shareHistory"]?.jsonPrimitive?.booleanOrNull != true) return false
-    val session = config["session"]?.jsonObject ?: return false
-    return session["chatgpt"]?.jsonPrimitive?.booleanOrNull == true &&
-      session["id"]?.jsonPrimitive?.contentOrNull == account
   }
 
   override fun startTimer(seconds: Double, label: String?, promise: Promise) = respond(promise) {

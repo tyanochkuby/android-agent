@@ -18,7 +18,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { appLabels, phaseLabels, stepLabel, tasks } from './src/tasks';
 import type { AppTarget, Task, TaskRequest } from './src/tasks';
-import { contextBudget, fallbackContextTokens, runAgent } from './src/agent';
+import { fallbackContextTokens, runAgent } from './src/agent';
 import { agentTools } from './src/agentTools';
 import { chatgpt } from './src/chatgpt';
 import type { Account, Connection } from './src/chatgpt';
@@ -37,6 +37,7 @@ import {
   exclusive,
   prompts,
   recoverChatGPTConnection,
+  requestPrefix,
 } from './src/prompts';
 import { emptySettings, settings } from './src/settings';
 import NativeTasks from './src/native/NativeTasks';
@@ -55,7 +56,7 @@ export default function App() {
   const [pending, setPending] = useState(prompts.busy);
   const [status, setStatus] = useState('');
   const [config, setConfig] = useState<Settings>(emptySettings);
-  const { pairingCode, session, shareHistory } = config;
+  const { pairingCode, session } = config;
   const connected = session !== undefined;
   const direct = session?.chatgpt;
   const [account, setAccount] = useState<Account | null>(null);
@@ -247,23 +248,17 @@ export default function App() {
     };
   }, [running]);
 
-  // While connected, sharing history, idle and in the foreground, compaction may run as background
-  // model work. Any change here or a new submission stops it.
+  // While connected, idle and in the foreground, compaction may run as background model work. Any
+  // change here or a new submission stops it.
   const sessionId = session?.id;
   const contextWindow = session?.contextWindow ?? null;
   useEffect(() => {
-    if (!sessionId || !shareHistory || pending) return;
+    if (!sessionId || pending) return;
     const live = { id: sessionId, contextWindow, chatgpt: direct };
     const compactWhenIdle = () =>
       compactor.start(async signal => {
-        const budget = contextBudget(contextWindow, await memories.list());
-        const model = connectedModel(
-          pairingCode,
-          live,
-          undefined,
-          signal,
-          true,
-        );
+        const { budget } = await requestPrefix(contextWindow);
+        const model = connectedModel(pairingCode, live, undefined, signal);
         return conversation.compactIdle(
           async (...input) => {
             try {
@@ -285,7 +280,7 @@ export default function App() {
       subscription.remove();
       compactor.stop();
     };
-  }, [sessionId, direct, contextWindow, shareHistory, pending, pairingCode]);
+  }, [sessionId, direct, contextWindow, pending, pairingCode]);
 
   // While connected, idle and in the foreground, the agent dreams over new turns to update its memories.
   useEffect(() => {
@@ -337,10 +332,7 @@ export default function App() {
     return handle(async () => {
       compactor.report(undefined);
       setAnswer('');
-      const scope = config.scope?.owner.startsWith('chatgpt:')
-        ? config.scope
-        : undefined;
-      await settings.save({ pairingCode, shareHistory: false, scope });
+      await settings.save({ pairingCode });
       const bridge = companion(pairingCode.trim());
       const checked = await bridge.check();
       const connection =
@@ -351,8 +343,6 @@ export default function App() {
       if (connection.ready && connection.sessionId) {
         await settings.save({
           pairingCode,
-          shareHistory: false,
-          scope,
           session: {
             id: connection.sessionId,
             contextWindow: connection.contextWindow ?? null,
@@ -404,7 +394,6 @@ export default function App() {
       }
       await settings.save({
         ...(await settings.read()),
-        shareHistory: false,
         session: {
           id: connection.account,
           contextWindow: connection.contextWindow,
@@ -513,9 +502,9 @@ export default function App() {
   const unsaved = prompts.unsaved;
   const connectionText = !connected
     ? 'Not connected'
-    : `${direct ? 'ChatGPT' : 'Companion'} · History ${
-        shareHistory ? 'on' : 'off'
-      }`;
+    : direct
+    ? 'ChatGPT'
+    : 'Companion';
   const waitHint = loading
     ? 'Checking for a running task…'
     : paused
@@ -600,23 +589,6 @@ export default function App() {
                       : 'Connected through the companion.'}
                   </Text>
                 </View>
-                <Toggle
-                  label="History"
-                  hint={
-                    shareHistory
-                      ? 'Replies use the whole saved conversation until this connection ends.'
-                      : `Off: replies remember turns ${
-                          direct ? 'on this ChatGPT account' : 'in this session'
-                        }, typed or spoken. Earlier turns stay on this phone.`
-                  }
-                  checked={shareHistory}
-                  disabled={busy}
-                  onPress={() =>
-                    settings
-                      .save({ ...config, shareHistory: !shareHistory })
-                      .catch(() => {})
-                  }
-                />
                 <Button
                   label={history.length ? 'Back to chat' : 'Start chatting'}
                   onPress={showChat}
@@ -705,11 +677,7 @@ export default function App() {
                       compactor.report(undefined);
                       setAnswer('');
                       settings
-                        .save({
-                          pairingCode: value.replace(/\s/g, ''),
-                          shareHistory: false,
-                          scope: config.scope,
-                        })
+                        .save({ pairingCode: value.replace(/\s/g, '') })
                         .catch(() => {});
                     }}
                   />

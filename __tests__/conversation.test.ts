@@ -20,6 +20,7 @@ type Stored = {
   status: string;
   detail: null;
   taskIds: string[];
+  session?: string;
 };
 
 let turns: Stored[] = [];
@@ -272,6 +273,64 @@ test('the HTTP payload bound limits history apart from the token budget', async 
   expect(requestSize(input).bytes).toBeLessThanOrEqual(payloadBytes);
   expect(input[input.length - 1].content).toBe('Reply 30');
   expect(input.length).toBeLessThan(60);
+});
+
+// Turns up to `last` form session 1 and later ones session `last + 1`.
+const splitSessions = (last: number) =>
+  turns.forEach(turn => {
+    turn.session = Number(turn.id) <= last ? '1' : String(last + 1);
+  });
+
+test('context holds only the current session and leaves an earlier checkpoint behind', async () => {
+  add(3);
+  checkpoints = [{ summary: 'Earlier session.', covers: '2' }];
+  add(2);
+  add(1, 'RUNNING');
+  splitSessions(3);
+  const model = summarize();
+
+  expect(
+    (await conversation.context(model, budget)).map(message => message.content),
+  ).toEqual([turns[3].prompt, 'Reply 4', turns[4].prompt, 'Reply 5']);
+
+  checkpoints.push({ summary: 'This session.', covers: '4' });
+  expect(
+    (await conversation.context(model, budget)).map(message => message.content),
+  ).toEqual([
+    'Summary of earlier conversation turns:\nThis session.',
+    turns[4].prompt,
+    'Reply 5',
+  ]);
+  expect(model).not.toHaveBeenCalled();
+});
+
+test('a long session compacts only its own turns', async () => {
+  add(3);
+  add(10);
+  splitSessions(3);
+  const model = summarize();
+
+  const input = await conversation.context(model, budget);
+  const request = model.mock.calls[0][1];
+
+  expect(request[0].content).toBe(turns[3].prompt);
+  expect(JSON.stringify(request)).not.toContain('Reply 3"');
+  expect(Number(checkpoints[0].covers)).toBeGreaterThan(4);
+  expect(input[0].content).toContain('user owns a dog named Rex');
+
+  add(1);
+  splitSessions(3);
+  const next = await conversation.context(model, budget);
+  const idleModel = summarize('Later summary.');
+  expect(
+    await conversation.compactIdle(
+      idleModel,
+      budget,
+      new AbortController().signal,
+    ),
+  ).toBe(true);
+  expect(idleModel.mock.calls[0][1].slice(0, -1)).toEqual(next);
+  expect(next[0]).toEqual(input[0]);
 });
 
 test('context starts from a stored checkpoint without summarizing again', async () => {

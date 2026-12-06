@@ -1,6 +1,7 @@
 import {
   contextBudget,
   createWorkflowDeadline,
+  memoryMessages,
   runAgent,
   ScreenAccessEnded,
   WorkflowTimeout,
@@ -13,6 +14,7 @@ import type { Outcome } from './conversation';
 import { dream, idleDreamer } from './dream';
 import { idleCompactor } from './idleCompaction';
 import { memories } from './memories';
+import { sessionIndex } from './sessions';
 import { settings } from './settings';
 import type { Session } from './settings';
 
@@ -88,16 +90,24 @@ export function connectedModel(
   session: Session,
   onUsage?: (inputTokens: number | undefined) => void,
   live?: AbortSignal,
-  shareHistory = false,
 ): Model {
-  if (session.chatgpt)
-    return chatgpt.model(session.id, onUsage, live, shareHistory);
+  if (session.chatgpt) return chatgpt.model(session.id, onUsage, live);
   const bridge = companion(pairingCode.trim(), session.id, onUsage);
   return live ? bridge.liveModel(live) : bridge.model;
 }
 
-// A ChatGPT account keeps its history across reconnects. A companion session does not: the
-// companion's account is unknown, and pairing again drops the scope.
+// The earlier-sessions index of a request on `contextWindow` and its budget, whose history leaves
+// room for the memories and the index that come before it.
+export async function requestPrefix(contextWindow: number | null) {
+  const index = await sessionIndex();
+  const budget = contextBudget(contextWindow, [
+    ...memoryMessages(await memories.list()),
+    ...index,
+  ]);
+  return { index, budget };
+}
+
+// The connection a turn was answered on. Dreaming learns from each connection's turns separately.
 function historyOwner(session: Session) {
   return `${session.chatgpt ? 'chatgpt' : 'companion'}:${session.id}`;
 }
@@ -160,16 +170,9 @@ export async function ask(
   },
 ) {
   compactor.report(undefined);
-  let config = await settings.read();
+  const config = await settings.read();
   if (unsaved) await save(unsaved.id, unsaved.outcome);
   const owner = config.session && historyOwner(config.session);
-  if (owner && !config.session?.chatgpt && config.scope?.owner !== owner) {
-    config = {
-      ...config,
-      scope: { owner, since: await conversation.latestId() },
-    };
-    await settings.save(config);
-  }
   // Starting succeeds only when no turn is running, so an outcome still unsaved here is stale.
   const attempt = (startAttempt ??= `${Date.now()}-${Math.random()
     .toString(36)
@@ -181,37 +184,26 @@ export async function ask(
 
   let outcome: Outcome;
   try {
-    const { session, shareHistory, scope } = config;
+    const { session } = config;
     if (!session || !owner) {
       throw new Error('Sign in with ChatGPT in Android Agent.');
     }
-    const budget = contextBudget(session.contextWindow, await memories.list());
+    // Memories, then the earlier-sessions index, then the current session, then the prompt.
+    const { index, budget } = await requestPrefix(session.contextWindow);
     const deadline = createWorkflowDeadline(
       device.inferenceDeadline,
       voice?.deadline,
     );
-    const model = connectedModel(
-      config.pairingCode,
-      session,
-      compactor.report,
-      undefined,
-      shareHistory,
-    );
+    const model = connectedModel(config.pairingCode, session, compactor.report);
     const history = await deadline.run(signal =>
-      shareHistory
-        ? conversation.context(model, budget, signal)
-        : conversation.since(
-            session.chatgpt ? null : scope?.since ?? null,
-            budget,
-            owner,
-          ),
+      conversation.context(model, budget, signal),
     );
     const reply = await runAgent(
       message,
       model,
       device,
       screen,
-      history,
+      [...index, ...history],
       budget,
       deadline,
     );

@@ -97,7 +97,7 @@ class ChatGPT(
    * Returns null input tokens when the reply did not report usage.
    */
   suspend fun respond(
-    subject: String, instructions: String, input: String, canSendScreen: (String?) -> Boolean, canSendHistory: () -> Boolean,
+    subject: String, instructions: String, input: String, canSendScreen: (String?) -> Boolean,
   ): Reply = authorized { account, token ->
     if (account.subject != subject) {
       throw ChatGPTException("account_changed", "The ChatGPT account changed. Continue with ChatGPT again.")
@@ -111,9 +111,6 @@ class ChatGPT(
       screenshot("chatgpt:$subject", it)
     }
     withContext(Dispatchers.IO) {
-      if (!canSendHistory()) {
-        throw ChatGPTException("history_sharing_off", "Sharing earlier conversation is off.")
-      }
       val checkScreenAccess = {
         if (screenMessages.any { !canSendScreen(it.jsonObject["screenGrant"]?.jsonPrimitive?.contentOrNull) }) {
           throw ChatGPTException("screen_sharing_off", "Screen access for this request ended.")
