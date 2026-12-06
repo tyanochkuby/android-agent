@@ -82,17 +82,26 @@ async function newestPrompts(
   return { prompts, through: turns.at(-1)?.id };
 }
 
+// Sessions whose reply had no usable name. Later passes in this app run skip them, so they can't hold back
+// older sessions.
+const unnameable = new Set<string>();
+
 // Names up to three sessions with turns their name doesn't cover yet, newest first, through `model`, which
-// reads only their prompts and current names. A reply without a usable name leaves that session for the next
-// pass. Saves nothing once `signal` aborts. Resolves how many sessions it named, and rejects when the model or
-// a save fails.
+// reads only their prompts and current names. Saves nothing once `signal` aborts. Resolves how many sessions
+// it named, and rejects when the model or a save fails.
 export async function nameSessions(
   model: Model,
   budget: ContextBudget,
   signal: AbortSignal,
 ) {
   let named = 0;
-  for (const session of await conversation.unnamedSessions(sessionsPerPass)) {
+  const candidates = await conversation.unnamedSessions(
+    Math.min(20, sessionsPerPass + unnameable.size),
+  );
+  const sessions = candidates
+    .filter(session => !unnameable.has(session.id))
+    .slice(0, sessionsPerPass);
+  for (const session of sessions) {
     const { title, summary } = session;
     const current = title && summary ? { title, summary } : null;
     const { prompts, through } = await newestPrompts(session, current, budget);
@@ -102,7 +111,10 @@ export async function nameSessions(
       await model(instructions, nameInput(prompts, current), signal),
     );
     if (signal.aborted) break;
-    if (!name) continue;
+    if (!name) {
+      unnameable.add(session.id);
+      continue;
+    }
     await conversation.nameSession(
       session.id,
       name.title,

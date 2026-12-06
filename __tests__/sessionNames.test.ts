@@ -167,22 +167,29 @@ describe('nameSessions', () => {
     expect(model).not.toHaveBeenCalled();
   });
 
-  test('leaves a session without a usable name for the next pass', async () => {
-    saved = [turn(1, '1'), turn(2, '2')];
+  // Sessions without a usable name stay skipped for the rest of the module's life, so these IDs aren't reused.
+  test('skips a session without a usable name, so it never holds back older ones', async () => {
+    saved = [11, 12, 13, 14].map(id => turn(id, String(id)));
     jest
       .mocked(NativeTasks.readUnnamedSessions)
-      .mockResolvedValue(JSON.stringify([session('2'), session('1')]));
+      .mockImplementation(async limit =>
+        JSON.stringify(
+          ['14', '13', '12', '11'].map(id => session(id)).slice(0, limit),
+        ),
+      );
     const model = jest
       .fn<ReturnType<Model>, Parameters<Model>>()
       .mockResolvedValueOnce('Sure!')
-      .mockResolvedValueOnce(finish(berlin));
+      .mockResolvedValueOnce('Sure!')
+      .mockResolvedValueOnce(finish(berlin))
+      .mockResolvedValue(finish(berlin));
+    const signal = new AbortController().signal;
 
+    expect(await nameSessions(model, budget, signal)).toBe(1);
+    expect(await nameSessions(model, budget, signal)).toBe(2);
     expect(
-      await nameSessions(model, budget, new AbortController().signal),
-    ).toBe(1);
-    expect(jest.mocked(NativeTasks.saveSessionName).mock.calls).toEqual([
-      ['1', berlin.title, berlin.summary, '1'],
-    ]);
+      jest.mocked(NativeTasks.saveSessionName).mock.calls.map(([id]) => id),
+    ).toEqual(['12', '12', '11']);
   });
 
   test('saves nothing once cancelled', async () => {

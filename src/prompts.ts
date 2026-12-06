@@ -114,7 +114,7 @@ function historyOwner(session: Session) {
 }
 
 // Dreams over the saved connection's turns since its last dream, then names sessions with new turns, and
-// resolves the dream's counts. `signal` cancels both. With `live`, it is background work, and the companion
+// resolves or rejects with the dream's outcome; naming retries on a later pass when it fails. `signal` cancels both. With `live`, it is background work, and the companion
 // runs it only on an already open connection. Skips while a reply's save waits for a retry, so the position
 // can't move past that turn.
 export async function dreamNow(signal: AbortSignal, live = false) {
@@ -134,7 +134,7 @@ export async function dreamNow(signal: AbortSignal, live = false) {
     2,
     '0',
   )}-${String(now.getDate()).padStart(2, '0')}`;
-  const counts = await dream(
+  const dreaming = dream(
     model,
     {
       owner,
@@ -146,8 +146,10 @@ export async function dreamNow(signal: AbortSignal, live = false) {
     signal,
     today,
   );
-  await nameSessions(model, budget, signal);
-  return counts;
+  // Naming runs whether or not the dream worked, and its failure never hides the dream's result.
+  await dreaming.catch(() => {});
+  await nameSessions(model, budget, signal).catch(() => {});
+  return dreaming;
 }
 
 async function save(id: string, outcome: Outcome) {
