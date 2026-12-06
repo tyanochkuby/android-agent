@@ -148,6 +148,27 @@ test('keeps the start of both the prompt and the reply of a turn longer than a p
   expect(resultBytes(page)).toBeGreaterThan(11_000);
 });
 
+test('never splits an emoji when cutting a page or a snippet', async () => {
+  const lone =
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  jest
+    .mocked(NativeTasks.readSessionTurns)
+    .mockResolvedValue(
+      JSON.stringify([turn(1, `a${'😀'.repeat(4_000)}`, 'Done.')]),
+    );
+  expect(await readSession('812')).not.toMatch(lone);
+
+  const prompt = `${'a'.repeat(20)}😀${' '.repeat(59)}needle`;
+  jest
+    .mocked(NativeTasks.searchTurns)
+    .mockResolvedValue(
+      JSON.stringify([{ ...turn(815, prompt, 'Ok.'), promptMatch: 81 }]),
+    );
+  const found = await searchHistory('needle');
+  expect(found).not.toMatch(lone);
+  expect(found).toContain('😀 needle');
+});
+
 test('shows each match with its session, time and text around the first word found', async () => {
   jest.mocked(NativeTasks.searchTurns).mockResolvedValue(
     JSON.stringify([

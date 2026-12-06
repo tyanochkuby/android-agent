@@ -42,17 +42,20 @@ export async function sessionIndex(): Promise<Message[]> {
   ];
 }
 
-// The longest start of `text` that adds at most `bytes` as a tool result, marked when cut.
+// The longest start of `text` that adds at most `bytes` as a tool result, marked when cut. It cuts
+// between code points, so an emoji is never split.
 function cut(text: string, bytes: number) {
   if (resultBytes(text) <= bytes) return text;
+  const points = Array.from(text);
   let low = 0;
-  let high = text.length;
+  let high = points.length;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (resultBytes(`${text.slice(0, middle)}…`) <= bytes) low = middle;
+    if (resultBytes(`${points.slice(0, middle).join('')}…`) <= bytes)
+      low = middle;
     else high = middle - 1;
   }
-  return `${text.slice(0, low)}…`;
+  return `${points.slice(0, low).join('')}…`;
 }
 
 // The turns of session `id` after the turn `after` as text, up to 20 turns and about 12,000 bytes,
@@ -108,11 +111,12 @@ export async function searchHistory(query: string) {
 }
 
 // About 160 characters of `text` from shortly before `at`, where the phone found the first word of
-// the search, or from its start.
+// the search, or from its start. It counts code points, so an emoji is never split.
 function snippet(text: string, at?: number | null) {
-  const start = at == null ? 0 : Math.max(0, at - 60);
-  const line = flat(text.slice(start));
-  return `${start > 0 ? '…' : ''}${line.slice(0, 160)}${
-    line.length > 160 ? '…' : ''
+  const before = at == null ? 0 : Array.from(text.slice(0, at)).length;
+  const start = Math.max(0, before - 60);
+  const points = Array.from(flat(Array.from(text).slice(start).join('')));
+  return `${start > 0 ? '…' : ''}${points.slice(0, 160).join('')}${
+    points.length > 160 ? '…' : ''
   }`;
 }
