@@ -132,11 +132,21 @@ internal class Google(context: Context) {
   }
 
   private suspend fun authorize(scopes: List<Scope>, consent: suspend (PendingIntent) -> Intent?): AuthorizationResult {
-    val result = authorization.authorize(AuthorizationRequest.builder().setRequestedScopes(scopes).build()).await()
+    val result = authorization.authorize(request(scopes)).await()
     if (!result.hasResolution()) return result
     val data = consent(checkNotNull(result.pendingIntent)) ?: error("Google sign-in was cancelled.")
-    return authorization.getAuthorizationResultFromIntent(data)
+    return authorization.getAuthorizationResultFromIntent(data).also { granted ->
+      // Google's consent screen lets the user untick scopes, and later calls fail without them.
+      check(scopes.all { it.scopeUri == "email" || it.scopeUri in granted.grantedScopes }) {
+        "Android Agent needs all the access Google asked for. Try again and allow everything."
+      }
+    }
   }
+
+  /** Asks for [scopes] on the signed-in account, or lets the user pick one when signed out. */
+  private fun request(scopes: List<Scope>) = AuthorizationRequest.builder().setRequestedScopes(scopes)
+    .apply { account?.let { setAccount(Account(it, "com.google")) } }
+    .build()
 
   private fun save(apps: List<GoogleApp>) {
     check(preferences.edit().putStringSet(APPS, apps.map { it.id }.toSet()).commit()) { "Could not save the Google apps." }
@@ -157,8 +167,7 @@ internal class Google(context: Context) {
   }
 
   private suspend fun token(): String {
-    val request = AuthorizationRequest.builder().setRequestedScopes(scopes(apps)).build()
-    val result = authorization.authorize(request).await()
+    val result = authorization.authorize(request(scopes(apps))).await()
     if (result.hasResolution()) {
       // The access was revoked elsewhere, so only signing in again helps.
       preferences.edit().remove(ACCOUNT).commit()
