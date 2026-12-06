@@ -169,8 +169,8 @@ internal class Google(context: Context) {
   private suspend fun token(): String {
     val result = authorization.authorize(request(scopes(apps))).await()
     if (result.hasResolution()) {
-      // The access was revoked elsewhere, so only signing in again helps.
-      preferences.edit().remove(ACCOUNT).commit()
+      // The access was revoked elsewhere, so only signing in again helps. Apps start off, so sign-in asks for Tasks only.
+      preferences.edit().remove(ACCOUNT).remove(APPS).commit()
       error(NOT_SIGNED_IN)
     }
     return checkNotNull(result.accessToken) { NOT_SIGNED_IN }
