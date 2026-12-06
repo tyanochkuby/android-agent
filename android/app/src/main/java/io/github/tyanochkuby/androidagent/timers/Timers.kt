@@ -39,8 +39,12 @@ internal class Timers(private val context: Context) {
     require(label == null || label.isNotBlank() && label.length <= 60) { "Use a label of up to 60 characters." }
     check(notifications.areNotificationsEnabled()) { "Allow notifications for Android Agent so timers can ring." }
     createChannels()
-    check(notifications.getNotificationChannelCompat(RINGING)!!.importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT) {
-      "Let Android Agent's ${context.getString(R.string.timers_ringing)} notifications make sound so timers can ring."
+    if (Build.VERSION.SDK_INT >= 26) {
+      // The user can block the channel, lower it to silent or pick no sound.
+      val ringing = notifications.getNotificationChannelCompat(RINGING)!!
+      check(ringing.importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT && ringing.sound.let { it != null && it != Uri.EMPTY }) {
+        "Let Android Agent's ${context.getString(R.string.timers_ringing)} notifications make sound so timers can ring."
+      }
     }
     val timer = synchronized(this) {
       val saved = saved()
