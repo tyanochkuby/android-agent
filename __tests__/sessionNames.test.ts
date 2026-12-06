@@ -201,6 +201,29 @@ describe('nameSessions', () => {
     ]);
   });
 
+  test('skips sessions whose newest prompt is too long to name, so older ones get named', async () => {
+    const long = 'x'.repeat(budget.requestTokens * 3);
+    saved = [
+      ...[134, 133, 132].map(id => ({ ...turn(id, String(id)), prompt: long })),
+      turn(131, '131'),
+    ];
+    jest
+      .mocked(NativeTasks.readUnnamedSessions)
+      .mockResolvedValue(
+        JSON.stringify(['134', '133', '132', '131'].map(id => session(id))),
+      );
+    const model = jest
+      .fn<ReturnType<Model>, Parameters<Model>>()
+      .mockResolvedValue(finish(berlin));
+    const signal = new AbortController().signal;
+
+    expect(await nameSessions(model, budget, signal)).toBe(0);
+    expect(await nameSessions(model, budget, signal)).toBe(1);
+    expect(jest.mocked(NativeTasks.saveSessionName).mock.calls).toEqual([
+      ['131', berlin.title, berlin.summary, '131'],
+    ]);
+  });
+
   test('saves nothing once cancelled', async () => {
     saved = [turn(1, '1'), turn(2, '2')];
     jest
