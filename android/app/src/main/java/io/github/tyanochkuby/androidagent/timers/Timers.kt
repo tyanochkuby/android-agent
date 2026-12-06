@@ -35,7 +35,8 @@ internal class Timers(private val context: Context) {
   fun list(): List<Timer> = synchronized(this) { saved() }
 
   fun start(seconds: Int, label: String?): Timer {
-    require(seconds in 1..86_400) { "Use 1 to 86400 seconds." }
+    // Android delays app alarms set less than 5 seconds ahead.
+    require(seconds in 5..86_400) { "Use 5 to 86400 seconds." }
     require(label == null || label.isNotBlank() && label.length <= 60) { "Use a label of up to 60 characters." }
     check(notifications.areNotificationsEnabled()) { "Allow notifications for Android Agent so timers can ring." }
     // Android 12 lets the user revoke exact alarms, and an inexact one can ring an hour late.
@@ -140,7 +141,6 @@ internal class Timers(private val context: Context) {
   }
 
   private val alarmSound: Uri get() = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
   private val exact get() = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
 

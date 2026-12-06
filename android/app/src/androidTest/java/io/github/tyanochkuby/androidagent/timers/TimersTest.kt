@@ -53,7 +53,7 @@ class TimersTest {
 
   @Test
   fun aTimerRingsWhenItEnds() {
-    val timer = timers.start(2, null)
+    val timer = timers.start(5, null)
 
     val ringing = checkNotNull(ringing(timer.id)) { "The timer did not ring." }
     assertTrue(ringing.flags and Notification.FLAG_INSISTENT != 0)
@@ -62,19 +62,19 @@ class TimersTest {
 
   @Test
   fun aCancelledTimerNeverRings() {
-    val timer = timers.start(2, null)
+    val timer = timers.start(5, null)
 
     assertEquals(timer, timers.cancel(timer.id))
     assertTrue(timers.list().isEmpty())
     assertTrue("The countdown stayed.", gone(timer.id))
     assertNull(timers.cancel(timer.id))
-    SystemClock.sleep(4_000)
+    SystemClock.sleep(7_000)
     assertNull(shown(timer.id))
   }
 
   @Test
   fun aRestoredTimerRingsOnce() {
-    val timer = timers.start(4, null)
+    val timer = timers.start(5, null)
     // A reboot clears the alarm and the countdown.
     alarms.cancel(ringAlarm(timer.id))
     notifications.cancelAll()

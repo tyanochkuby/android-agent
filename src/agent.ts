@@ -235,7 +235,8 @@ function parseDecision(value: unknown): Decision {
   const { tool, seconds, label, packageName, match, text, message, id } = value;
   switch (tool) {
     case 'set_timer':
-      if (!integer(seconds, 1, 86_400)) break;
+      // Android delays app alarms set less than 5 seconds ahead.
+      if (!integer(seconds, 5, 86_400)) break;
       if (label === undefined) return { tool, seconds };
       if (typeof label === 'string' && label.trim() && label.length <= 60)
         return { tool, seconds, label };

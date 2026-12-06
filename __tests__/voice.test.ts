@@ -224,7 +224,7 @@ test('reads the app the user asked from under the screen grant', async () => {
   );
   model
     .mockResolvedValueOnce('[{"tool":"observe_ui"}]')
-    .mockResolvedValueOnce('[{"tool":"start_timer","seconds":60}]')
+    .mockResolvedValueOnce('[{"tool":"set_timer","seconds":60}]')
     .mockResolvedValueOnce('[{"tool":"finish","message":"Together."}]');
 
   await voiceTurn({
@@ -240,6 +240,7 @@ test('reads the app the user asked from under the screen grant', async () => {
     null,
   );
   expect(JSON.stringify(model.mock.calls[1][1])).toContain('FAV TRACKS');
+  expect(NativeTasks.startTimer).toHaveBeenCalledWith(60, null);
   expect(NativeTasks.submit).not.toHaveBeenCalled();
   expect(NativeTasks.stopUi).toHaveBeenCalledTimes(1);
   expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledWith(
