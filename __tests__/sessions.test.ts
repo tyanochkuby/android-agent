@@ -167,6 +167,32 @@ test('never splits an emoji when cutting a page or a snippet', async () => {
   const found = await searchHistory('needle');
   expect(found).not.toMatch(lone);
   expect(found).toContain('😀 needle');
+
+  jest
+    .mocked(NativeTasks.searchTurns)
+    .mockResolvedValue(
+      JSON.stringify([
+        { ...turn(816, `${'b'.repeat(159)}😀 tail`, 'Ok.'), promptMatch: 0 },
+      ]),
+    );
+  const ending = await searchHistory('b');
+  expect(ending).not.toMatch(lone);
+  expect(ending).toContain(`${'b'.repeat(159)}😀…`);
+
+  jest.mocked(NativeTasks.readSessions).mockResolvedValue(
+    JSON.stringify([
+      {
+        id: '700',
+        startedAt: null,
+        endedAt: null,
+        turns: 1,
+        prompt: `${'c'.repeat(79)}😀 more`,
+      },
+    ]),
+  );
+  const [index] = await sessionIndex();
+  expect(index.content).not.toMatch(lone);
+  expect(index.content).toContain(`${'c'.repeat(79)}😀…`);
 });
 
 test('shows each match with its session, time and text around the first word found', async () => {

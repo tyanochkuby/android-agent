@@ -13,6 +13,12 @@ const startTime = (startedAt?: number | null) =>
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 
+// The first `length` code points of `text`, marked when cut, so an emoji is never split.
+function shorten(text: string, length: number) {
+  const points = Array.from(text);
+  return points.length > length ? `${points.slice(0, length).join('')}…` : text;
+}
+
 // The bytes `text` adds to a request as a tool result, which is encoded twice: into the tool
 // results message, then into the request.
 const resultBytes = (text: string) =>
@@ -27,10 +33,9 @@ export async function sessionIndex(): Promise<Message[]> {
   const earlier = await conversation.sessions(current, indexLength);
   if (!earlier.length) return [];
   const lines = earlier.map(({ id, startedAt, turns, prompt }) => {
-    const first = flat(prompt);
     return `- ${id} · ${startTime(startedAt)}, ${turns} ${
       turns === 1 ? 'turn' : 'turns'
-    }: "${first.length > 80 ? `${first.slice(0, 80)}…` : first}"`;
+    }: "${shorten(flat(prompt), 80)}"`;
   });
   return [
     {
@@ -115,8 +120,8 @@ export async function searchHistory(query: string) {
 function snippet(text: string, at?: number | null) {
   const before = at == null ? 0 : Array.from(text.slice(0, at)).length;
   const start = Math.max(0, before - 60);
-  const points = Array.from(flat(Array.from(text).slice(start).join('')));
-  return `${start > 0 ? '…' : ''}${points.slice(0, 160).join('')}${
-    points.length > 160 ? '…' : ''
-  }`;
+  return `${start > 0 ? '…' : ''}${shorten(
+    flat(Array.from(text).slice(start).join('')),
+    160,
+  )}`;
 }
