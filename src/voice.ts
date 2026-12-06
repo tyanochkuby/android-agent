@@ -2,6 +2,7 @@ import type { AgentTools } from './agent';
 import {
   agentTools,
   clock,
+  historyTools,
   inferenceDeadline,
   memoryTools,
   timerTools,
@@ -17,12 +18,14 @@ async function refuse(): Promise<never> {
 }
 
 // Voice prompts run while another app is in front, so they use no other app unless screen sharing
-// is on and Android granted the request its source app. Timers and Google apps need no screen.
+// is on and Android granted the request its source app. Timers, memories, earlier sessions and
+// Google apps need no screen.
 const textOnly: AgentTools = {
   inferenceDeadline,
   ...clock,
   ...timerTools,
   ...memoryTools,
+  ...historyTools,
   ...googleTools,
   openApp: refuse,
   observeUi: refuse,

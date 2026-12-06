@@ -43,7 +43,6 @@ export const chatgpt = {
     account: string,
     onUsage?: (inputTokens: number | undefined) => void,
     signal?: AbortSignal,
-    shareHistory = false,
   ): Model {
     const respond: Model = async (instructions, input, turnSignal) => {
       const requestSignal = signal ?? turnSignal;
@@ -53,7 +52,6 @@ export const chatgpt = {
           account,
           instructions,
           JSON.stringify(input),
-          shareHistory,
         ),
       );
       if (requestSignal?.aborted) throw new Error('The request was cancelled.');

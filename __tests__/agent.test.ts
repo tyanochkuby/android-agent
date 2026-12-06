@@ -3,6 +3,7 @@ import {
   fallbackContextTokens,
   instructions,
   localTime,
+  memoryMessages,
   requestSize,
   runAgent,
 } from '../src/agent';
@@ -27,6 +28,11 @@ function device() {
       .mockResolvedValue([]),
     remember: jest.fn<ReturnType<AgentTools['remember']>, [string]>(),
     forget: jest.fn<ReturnType<AgentTools['forget']>, [string]>(),
+    readSession: jest.fn<
+      ReturnType<AgentTools['readSession']>,
+      [string, string?]
+    >(),
+    searchHistory: jest.fn<ReturnType<AgentTools['searchHistory']>, [string]>(),
     loadGoogleTools: jest.fn<
       ReturnType<AgentTools['loadGoogleTools']>,
       [GoogleApp, string[]]
@@ -261,6 +267,44 @@ test('refuses memory changes once a tool result is in the input', async () => {
   expect(model.mock.calls[2][1].at(-1)!.content).toContain(
     'Memories change only at the start of a request.',
   );
+});
+
+test('reads earlier sessions with screen sharing off, and memory changes stay refused after them', async () => {
+  const tools = device();
+  tools.searchHistory.mockResolvedValue('Turns containing "Berlin"…');
+  tools.readSession.mockResolvedValue('Session 812:…');
+  const model = decisions(
+    { tool: 'search_history', query: ' Berlin ' },
+    { tool: 'read_session', id: '812', after: '815' },
+    { tool: 'remember', text: 'Lives in Berlin' },
+    { tool: 'finish', message: 'You flew to Berlin.' },
+  );
+
+  await expect(runAgent('Where did I fly?', model, tools)).resolves.toBe(
+    'You flew to Berlin.',
+  );
+  expect(tools.searchHistory).toHaveBeenCalledWith('Berlin');
+  expect(tools.readSession).toHaveBeenCalledWith('812', '815');
+  expect(JSON.parse(model.mock.calls[2][1].at(-1)!.content)).toEqual({
+    toolResults: [{ tool: 'read_session', result: 'Session 812:…' }],
+  });
+  expect(model.mock.calls[2][1].at(-1)!.screenData).toBeUndefined();
+  expect(tools.remember).not.toHaveBeenCalled();
+});
+
+test('rejects history calls it may not run', async () => {
+  const tools = device();
+  const model = decisions(
+    { tool: 'read_session', id: 'abc' },
+    { tool: 'read_session', id: '812', after: 3 },
+    { tool: 'search_history', query: ' ' },
+    { tool: 'search_history', query: 'x'.repeat(201) },
+    { tool: 'finish', message: 'Sorry.' },
+  );
+
+  await expect(runAgent('Look back', model, tools)).resolves.toBe('Sorry.');
+  expect(tools.readSession).not.toHaveBeenCalled();
+  expect(tools.searchHistory).not.toHaveBeenCalled();
 });
 
 test('rejects memories it may not save', async () => {
@@ -703,14 +747,19 @@ test('budgets an unreported context window as the small fallback', () => {
   expect(large.compactAt).toBe(220_800);
 });
 
-test('leaves room in the history budget for the memories each request carries', () => {
+test('leaves room in the history budget for the messages before it', () => {
   const saved = Array.from({ length: 50 }, (_, index) => ({
     id: `m-${String(index).padStart(6, '0')}`,
     text: '字'.repeat(200),
   }));
+  const index = { role: 'user' as const, content: 'Earlier sessions…' };
   const reserved =
     contextBudget(null).historyTokens -
-    contextBudget(null, saved).historyTokens;
+    contextBudget(null, memoryMessages(saved)).historyTokens;
+  expect(
+    contextBudget(null, memoryMessages(saved)).historyTokens -
+      contextBudget(null, [...memoryMessages(saved), index]).historyTokens,
+  ).toBe(requestSize([index]).tokens - requestSize([]).tokens);
 
   expect(reserved).toBe(
     requestSize([

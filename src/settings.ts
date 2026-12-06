@@ -1,19 +1,11 @@
 import NativeTasks from './native/NativeTasks';
 
-// The current connection, the paired companion, whether the connection may receive earlier saved
-// history and the history it receives without that consent. Kept on the device so a voice prompt
-// can run while Android Agent is closed.
+// The current connection and the paired companion. Kept on the device so a voice prompt can run
+// while Android Agent is closed.
 export type Settings = {
   pairingCode: string;
   session?: Session;
-  shareHistory: boolean;
-  scope?: HistoryScope;
 };
-
-// The turns `owner` may always receive: completed turns after `since`, or every turn when null.
-// They were answered on that owner, so sending them back shares nothing new. Kept across a
-// reconnect of the same owner and replaced when another owner sends a prompt.
-type HistoryScope = { owner: string; since: string | null };
 
 // Present while connected. With `chatgpt`, `id` is the account signed in on this phone; otherwise
 // it is a companion session. `contextWindow` is null when the model's window is unknown.
@@ -23,7 +15,7 @@ export type Session = {
   chatgpt?: true;
 };
 
-export const emptySettings: Settings = { pairingCode: '', shareHistory: false };
+export const emptySettings: Settings = { pairingCode: '' };
 
 const listeners = new Set<(settings: Settings) => void>();
 
@@ -37,10 +29,10 @@ export const settings = {
     listeners.forEach(listener => listener(next));
     await NativeTasks.saveSettings(JSON.stringify(next));
   },
-  // Ends the connection and its consent; keeps the pairing code and the history scope.
+  // Ends the connection; keeps the pairing code.
   async disconnect() {
-    const { pairingCode, scope } = await settings.read();
-    await settings.save({ pairingCode, shareHistory: false, scope });
+    const { pairingCode } = await settings.read();
+    await settings.save({ pairingCode });
   },
   subscribe(listener: (settings: Settings) => void) {
     listeners.add(listener);

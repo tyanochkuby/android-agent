@@ -47,7 +47,6 @@ jest.mock('../src/native/NativeTasks', () => ({
 const connected = JSON.stringify({
   pairingCode: 'a'.repeat(32),
   session: { id: 'test-session', contextWindow: null },
-  shareHistory: false,
 });
 let model: jest.Mock;
 let turn = 0;
@@ -133,9 +132,7 @@ test('adds a spoken reminder to Google Tasks without screen sharing', async () =
 test('records a failed turn while signed out', async () => {
   jest
     .mocked(NativeTasks.readSettings)
-    .mockResolvedValue(
-      JSON.stringify({ pairingCode: '', shareHistory: false }),
-    );
+    .mockResolvedValue(JSON.stringify({ pairingCode: '' }));
 
   await voiceTurn({ id: 'voice-3', transcript: 'Hello' });
 
@@ -184,7 +181,6 @@ test('answers on the ChatGPT account signed in on the phone', async () => {
     JSON.stringify({
       pairingCode: '',
       session: { id: 'user-1', contextWindow: null, chatgpt: true },
-      shareHistory: false,
     }),
   );
   jest.mocked(NativeTasks.chatgptRespond).mockResolvedValue(
@@ -202,7 +198,6 @@ test('answers on the ChatGPT account signed in on the phone', async () => {
     expect.any(String),
     // Voice prompts carry the local time too.
     expect.stringMatching(/"content":"Hello\\n\\nLocal time: \w+day \d{4}-/),
-    false,
   );
   expect(NativeTasks.acceptVoiceReply).toHaveBeenCalledWith(
     'voice-6',

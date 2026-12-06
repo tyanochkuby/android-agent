@@ -7,6 +7,16 @@ export interface Spec extends TurboModule {
   list(before: string | null, limit: number): Promise<string>;
   readConversation(before: string | null, limit: number): Promise<string>;
   readCompletedTurns(after: string | null, limit: number): Promise<string>;
+  // Sessions with completed turns, newest first, below the session `before`, as JSON.
+  readSessions(before: string | null, limit: number): Promise<string>;
+  // A session's completed turns, oldest first, after the turn `after`, as JSON.
+  readSessionTurns(
+    session: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string>;
+  // Completed turns containing every word of `query`, newest first, as JSON.
+  searchTurns(query: string, limit: number): Promise<string>;
   readCheckpoint(): Promise<string | null>;
   saveCheckpoint(summary: string, covers: string): Promise<void>;
   startTurn(
@@ -64,7 +74,6 @@ export interface Spec extends TurboModule {
     account: string,
     instructions: string,
     input: string,
-    shareHistory: boolean,
   ): Promise<string>;
   // Each resolves a timer, or a list of them, as JSON.
   startTimer(seconds: number, label: string | null): Promise<string>;

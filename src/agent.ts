@@ -86,6 +86,8 @@ type Decision =
   | { tool: 'complete_task'; id: string }
   | { tool: 'remember'; text: string }
   | { tool: 'forget'; id: string }
+  | { tool: 'read_session'; id: string; after?: string }
+  | { tool: 'search_history'; query: string }
   | { tool: 'load_tools'; app: GoogleApp; names: string[] }
   | {
       tool: 'google';
@@ -149,6 +151,9 @@ const toolGroups = {
 {"tool":"complete_task","id":"..."} marks one Google Task done.`,
   memory: `{"tool":"remember","text":"Takes coffee black"} keeps a short fact about the user for later requests, typed or spoken. Save only what the user asks you to remember in their own words, and say that you saved it. Memory changes work only in your first response to a request. Saved memories come before the conversation with their IDs.
 {"tool":"forget","id":"m-a1b2c3"} deletes a memory when the user asks you to forget it.`,
+  history: `The conversation holds only the current session. Earlier sessions are listed before it. When the user refers to something not in the current session, look it up:
+{"tool":"read_session","id":"812"} reads a session's turns. When more remain, the result gives the "after" value that reads on.
+{"tool":"search_history","query":"Berlin"} finds saved turns containing every word, newest first.`,
   google: `Other Google apps work once the user turns them on in Settings. Load the descriptions and input schemas of the tools you need with {"tool":"load_tools","app":"calendar","names":["list_events"]}, then call one with {"tool":"google","app":"calendar","name":"list_events","arguments":{...}}. Loaded tools stay available for the rest of the request.
 calendar: ${googleApps.calendar.join(', ')}
 gmail: ${googleApps.gmail.join(
@@ -177,20 +182,22 @@ export const fallbackContextTokens = 32_000;
 const payloadBytes = 1_990_000;
 
 // Token budget for a model with `contextTokens` of context, input and output together, or the
-// fallback when that is unknown, for requests that carry `saved` memories. Every model call must fit
-// `requestTokens` and `payloadBytes`.
+// fallback when that is unknown, for requests whose history follows the `prefix` messages, such as
+// the memories and the earlier-sessions index. Every model call must fit `requestTokens` and
+// `payloadBytes`.
 export function contextBudget(
   contextTokens: number | null,
-  saved: Memory[] = [],
+  prefix: Message[] = [],
 ) {
   const window = contextTokens ?? fallbackContextTokens;
   // Kept free on every call for reasoning and the reply.
   const outputTokens = Math.min(32_000, Math.floor(window / 4));
   const requestTokens = window - outputTokens;
-  // Stored history leaves the memories and a quarter of the request for the current turn:
+  // Stored history leaves the prefix and a quarter of the request for the current turn:
   // its prompt, screen tools and tool results.
   const historyTokens =
-    Math.floor((requestTokens * 3) / 4) - memoryMessages(saved).tokens;
+    Math.floor((requestTokens * 3) / 4) -
+    (requestSize(prefix).tokens - requestSize([]).tokens);
   return {
     requestTokens,
     historyTokens,
@@ -254,6 +261,7 @@ const timerId = /^t-[a-z0-9]{6}$/;
 const googleTaskId = /^[\w-]{1,100}$/;
 const isoDate = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const clockTime = /^([01]\d|2[0-3]):[0-5]\d$/;
+const turnId = /^[1-9]\d{0,18}$/;
 
 // Reading the screen between failed attempts does not reset the failure count.
 const maxFailures = 6;
@@ -271,6 +279,8 @@ const readOnly = new Set<Decision['tool']>([
   'get_screen',
   'list_screenshots',
   'read_screenshot',
+  'read_session',
+  'search_history',
 ]);
 
 // Calls that never touch the screen, so they work with screen sharing off.
@@ -283,6 +293,8 @@ const offScreen = new Set<Decision['tool']>([
   'complete_task',
   'remember',
   'forget',
+  'read_session',
+  'search_history',
   'load_tools',
   'google',
 ]);
@@ -393,6 +405,20 @@ function parseDecision(value: unknown): Decision {
     case 'forget':
       if (typeof id === 'string' && memoryId.test(id)) return { tool, id };
       break;
+    case 'read_session': {
+      const { after } = value;
+      if (typeof id !== 'string' || !turnId.test(id)) break;
+      if (after === undefined) return { tool, id };
+      if (typeof after === 'string' && turnId.test(after))
+        return { tool, id, after };
+      break;
+    }
+    case 'search_history': {
+      const { query } = value;
+      if (typeof query === 'string' && query.trim() && query.length <= 200)
+        return { tool, query: query.trim() };
+      break;
+    }
     case 'load_tools': {
       const { app, names } = value;
       if (
@@ -552,6 +578,10 @@ export type AgentTools = {
   listMemories: () => Promise<Memory[]>;
   remember: (text: string) => Promise<Memory>;
   forget: (id: string) => Promise<Memory>;
+  // An earlier session's turns as text, from the turn after `after`, and saved turns containing
+  // every word of `query`.
+  readSession: (id: string, after?: string) => Promise<string>;
+  searchHistory: (query: string) => Promise<string>;
   // Descriptions and input schemas of an app's tools, and a call to one of them.
   loadGoogleTools: (app: GoogleApp, names: string[]) => Promise<unknown>;
   callGoogle: (
@@ -654,9 +684,9 @@ export function localTime(now: Date) {
   )}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
 }
 
-// The message that gives a request its memories, and its estimated size.
-function memoryMessages(saved: Memory[]) {
-  const messages: Message[] = saved.length
+// The message that gives a request its memories, which come before everything else.
+export function memoryMessages(saved: Memory[]): Message[] {
+  return saved.length
     ? [
         {
           role: 'user',
@@ -666,10 +696,6 @@ function memoryMessages(saved: Memory[]) {
         },
       ]
     : [];
-  return {
-    messages,
-    tokens: requestSize(messages).tokens - requestSize([]).tokens,
-  };
 }
 
 export async function runAgent(
@@ -688,7 +714,7 @@ export async function runAgent(
   // The source note follows the prompt, so earlier messages stay a reusable prefix. Memories come first and
   // change only when the user saves or forgets one.
   const input: Message[] = [
-    ...memoryMessages(saved).messages,
+    ...memoryMessages(saved),
     ...history,
     // The local time goes only with the current prompt. Later requests repeat the prompt without it, which
     // costs the cache one turn but saves a model call to read the time.
@@ -843,6 +869,10 @@ export async function runAgent(
       case 'forget':
         memoryFromUser();
         return { forgotten: await tools.forget(decision.id) };
+      case 'read_session':
+        return tools.readSession(decision.id, decision.after);
+      case 'search_history':
+        return tools.searchHistory(decision.query);
       case 'load_tools':
         return {
           tools: await tools.loadGoogleTools(decision.app, decision.names),

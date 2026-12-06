@@ -1,0 +1,132 @@
+jest.mock('../src/native/NativeTasks', () => ({
+  __esModule: true,
+  default: {
+    readConversation: jest.fn(),
+    readSessions: jest.fn(),
+    readSessionTurns: jest.fn(),
+    searchTurns: jest.fn(),
+  },
+}));
+
+import NativeTasks from '../src/native/NativeTasks';
+import { localTime } from '../src/agent';
+import { readSession, searchHistory, sessionIndex } from '../src/sessions';
+
+const at = new Date(2026, 11, 5, 14, 2).getTime();
+const when = localTime(new Date(at));
+
+const turn = (id: number, prompt = `Prompt ${id}`, reply = `Reply ${id}`) => ({
+  id: String(id),
+  prompt,
+  reply,
+  startedAt: at,
+  session: '812',
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest
+    .mocked(NativeTasks.readConversation)
+    .mockResolvedValue(JSON.stringify([{ ...turn(900), status: 'RUNNING' }]));
+});
+
+test('lists the sessions before the current one, or nothing without any', async () => {
+  jest.mocked(NativeTasks.readSessions).mockResolvedValueOnce('[]');
+  expect(await sessionIndex()).toEqual([]);
+
+  jest.mocked(NativeTasks.readSessions).mockResolvedValueOnce(
+    JSON.stringify([
+      {
+        id: '812',
+        startedAt: at,
+        endedAt: at,
+        turns: 6,
+        prompt: `Plan a trip\nto ${'Berlin '.repeat(20)}`,
+      },
+      { id: '1', startedAt: null, endedAt: null, turns: 1, prompt: 'Hi' },
+    ]),
+  );
+  expect(await sessionIndex()).toEqual([
+    {
+      role: 'user',
+      content: `Earlier sessions, newest first. read_session reads one and search_history searches them all.
+- 812 · ${when}, 6 turns: "Plan a trip to ${'Berlin '.repeat(20).slice(0, 65)}…"
+- 1 · earlier, 1 turn: "Hi"`,
+    },
+  ]);
+  expect(NativeTasks.readSessions).toHaveBeenLastCalledWith('812', 10);
+});
+
+test('reads a session in pages of 20 turns', async () => {
+  const saved = Array.from({ length: 25 }, (_, index) => turn(index + 1));
+  jest
+    .mocked(NativeTasks.readSessionTurns)
+    .mockImplementation(async (session, after, limit) =>
+      JSON.stringify(
+        saved
+          .filter(
+            stored =>
+              stored.session === session &&
+              Number(stored.id) > Number(after ?? 0),
+          )
+          .slice(0, limit),
+      ),
+    );
+
+  const first = await readSession('812');
+  expect(first).toMatch(
+    new RegExp(`^Session 812:\n\n${when}\nUser: Prompt 1\nAgent: Reply 1\n\n`),
+  );
+  expect(first).toContain('Prompt 20');
+  expect(first).not.toContain('Prompt 21');
+  expect(first).toMatch(/More turns follow. Read them with "after":"20".$/);
+
+  const second = await readSession('812', '20');
+  expect(second).toMatch(/^Session 812 after turn 20:\n\n/);
+  expect(second).toContain('Prompt 25');
+  expect(second).not.toContain('More turns follow');
+
+  expect(await readSession('812', '25')).toBe('No more turns in session 812.');
+  await expect(readSession('7')).rejects.toThrow('No session');
+});
+
+test('caps a page near 8,000 characters', async () => {
+  const saved = Array.from({ length: 5 }, (_, index) =>
+    turn(index + 1, 'x'.repeat(2_000), 'y'.repeat(2_000)),
+  );
+  jest
+    .mocked(NativeTasks.readSessionTurns)
+    .mockResolvedValue(JSON.stringify(saved));
+
+  const page = await readSession('812');
+
+  expect(page.match(/User: /g)).toHaveLength(1);
+  expect(page).toMatch(/Read them with "after":"1".$/);
+});
+
+test('shows each match with its session, time and text around the first word found', async () => {
+  jest
+    .mocked(NativeTasks.searchTurns)
+    .mockResolvedValue(
+      JSON.stringify([
+        turn(
+          815,
+          `${'a'.repeat(100)} flights to Berlin ${'b'.repeat(200)}`,
+          'Booked.',
+        ),
+      ]),
+    );
+
+  expect(await searchHistory('berlin flights')).toBe(
+    `Turns containing "berlin flights", newest first:
+- Session 812 · ${when}
+  User: …${'a'.repeat(59)} flights to Berlin ${'b'.repeat(82)}…
+  Agent: Booked.`,
+  );
+  expect(NativeTasks.searchTurns).toHaveBeenCalledWith('berlin flights', 10);
+
+  jest.mocked(NativeTasks.searchTurns).mockResolvedValue('[]');
+  expect(await searchHistory('Paris')).toBe(
+    'No saved turn contains every word of "Paris".',
+  );
+});
