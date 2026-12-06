@@ -177,10 +177,10 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   }
 
   override fun chatgptSignIn(promise: Promise) = respond(promise) {
-    val connection = chatgpt.signIn { url ->
+    val connection = chatgpt.signIn({ url ->
       val activity = checkNotNull(MainActivity.foregroundSession?.activity) { "Open Android Agent first." }
       activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    }
+    }, MainActivity::awaitForeground)
     taskJson.encodeToString(connection)
   }
 

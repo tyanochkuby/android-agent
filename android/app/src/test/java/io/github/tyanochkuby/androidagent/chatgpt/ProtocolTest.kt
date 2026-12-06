@@ -200,7 +200,7 @@ class ProtocolTest {
 
   @Test
   fun `loopback ignores requests without the state and returns the callback`() = runBlocking {
-    Loopback().use { loopback ->
+    Loopback("app://back").use { loopback ->
       val port = URI(loopback.redirectUri).port
       val result = async(Dispatchers.IO) { loopback.await("expected") { false } }
       assertTrue(send(port, "/auth/callback?state=wrong&code=c", "127.0.0.1:$port").startsWith("HTTP/1.1 400"))
@@ -213,7 +213,7 @@ class ProtocolTest {
 
   @Test
   fun `loopback stops when sign-in is cancelled`() = runBlocking {
-    Loopback().use { loopback ->
+    Loopback("app://back").use { loopback ->
       assertEquals("sign_in_cancelled", assertThrows(ChatGPTException::class.java) {
         runBlocking { loopback.await("expected") { true } }
       }.code)
