@@ -61,7 +61,7 @@ test('saves a dream on the latest memories', async () => {
   const tea = await memories.remember('Likes genmaicha');
 
   await Promise.all([
-    memories.dream('7', saved => [
+    memories.dream('7', new AbortController().signal, saved => [
       ...saved,
       { id: 'm-veg001', text: 'Is vegetarian', learned: '2026-12-06' },
     ]),
@@ -76,6 +76,23 @@ test('saves a dream on the latest memories', async () => {
     ],
     dreamt: '7',
   });
+});
+
+test("makes a learned fact the user's when they ask for it", async () => {
+  stored = JSON.stringify({
+    memories: [
+      { id: 'm-veg001', text: 'Is vegetarian', learned: '2026-12-06' },
+    ],
+    dreamt: '3',
+  });
+
+  await expect(memories.remember('Is vegetarian')).resolves.toEqual({
+    id: 'm-veg001',
+    text: 'Is vegetarian',
+  });
+  expect(await memories.list()).toEqual([
+    { id: 'm-veg001', text: 'Is vegetarian' },
+  ]);
 });
 
 test('tells subscribers about changes', async () => {

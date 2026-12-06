@@ -39,20 +39,17 @@ const finish = (message: object) =>
   JSON.stringify([{ tool: 'finish', message: JSON.stringify(message) }]);
 
 describe('dreamInput', () => {
-  test('sends the turns, then the memories marked by source, then the request', () => {
+  test("sends only the user's messages, then the memories marked by source, then the request", () => {
     const input = dreamInput([asked, learned], turns);
 
-    expect(input.slice(0, 4)).toEqual([
+    expect(input.slice(0, 2)).toEqual([
       { role: 'user', content: 'I moved to Berlin last week' },
-      { role: 'assistant', content: 'Congratulations!' },
       { role: 'user', content: 'Set a pasta timer' },
-      { role: 'assistant', content: 'Timer set.' },
     ]);
-    expect(input).toHaveLength(5);
-    expect(input[4].role).toBe('user');
-    expect(input[4].content).toContain('- m-tea001 (asked): Likes genmaicha');
-    expect(input[4].content).toContain('- m-pzn001 (learned): Lives in Poznań');
-    expect(input[4].content).toContain("only from the user's own messages");
+    expect(input).toHaveLength(3);
+    expect(JSON.stringify(input)).not.toContain('Congratulations!');
+    expect(input[2].content).toContain('- m-tea001 (asked): Likes genmaicha');
+    expect(input[2].content).toContain('- m-pzn001 (learned): Lives in Poznań');
   });
 });
 
@@ -248,6 +245,59 @@ describe('dream', () => {
     ).resolves.toBeNull();
 
     expect(stored).toBe(before);
+  });
+});
+
+describe('dream cancellation', () => {
+  const changes = { add: ['Is vegetarian'], update: [], forget: [] };
+
+  test('saves nothing when cancelled while its save waits for another change', async () => {
+    stored = JSON.stringify({ memories: [], dreamt: '3' });
+    let release = () => {};
+    jest.mocked(NativeTasks.saveMemories).mockImplementationOnce(
+      value =>
+        new Promise<void>(resolve => {
+          release = () => {
+            stored = value;
+            resolve();
+          };
+        }),
+    );
+    const controller = new AbortController();
+    const slowSave = memories.remember('Takes coffee black');
+    const dreaming = dream(
+      jest
+        .fn<ReturnType<Model>, Parameters<Model>>()
+        .mockResolvedValue(finish(changes)),
+      { latestId: async () => '5', turnsAfter: async () => turns },
+      controller.signal,
+      '2026-12-06',
+    );
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    controller.abort();
+    release();
+
+    await expect(dreaming).resolves.toBeNull();
+    await slowSave;
+    expect(await memories.read()).toEqual({
+      memories: [expect.objectContaining({ text: 'Takes coffee black' })],
+      dreamt: '3',
+    });
+  });
+
+  test('marks no starting turn once cancelled', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      dream(
+        jest.fn<ReturnType<Model>, Parameters<Model>>(),
+        { latestId: async () => '42', turnsAfter: jest.fn() },
+        controller.signal,
+        '2026-12-06',
+      ),
+    ).resolves.toBeNull();
+    expect(stored).toBeNull();
   });
 });
 

@@ -1125,10 +1125,11 @@ describe('idle compaction', () => {
       await idle(1);
 
       expect(dreams).toHaveLength(1);
-      expect(dreams[0].slice(0, 2)).toEqual([
-        { role: 'user', content: 'Remember my dog Rex.' },
-        { role: 'assistant', content: 'Done.' },
-      ]);
+      expect(dreams[0][0]).toEqual({
+        role: 'user',
+        content: 'Remember my dog Rex.',
+      });
+      expect(JSON.stringify(dreams[0])).not.toContain('Done.');
       expect(
         JSON.parse(jest.mocked(NativeTasks.saveMemories).mock.calls.at(-1)![0]),
       ).toEqual({

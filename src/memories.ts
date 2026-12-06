@@ -37,8 +37,19 @@ export const memories = {
   remember: (text: string) =>
     serially(async () => {
       const state = await read();
+      // Asking for a learned fact makes it the user's, so dreaming no longer changes it.
       const known = state.memories.find(memory => memory.text === text);
-      if (known) return known;
+      if (known) {
+        const kept = { id: known.id, text };
+        if (known.learned)
+          await save({
+            ...state,
+            memories: state.memories.map(memory =>
+              memory === known ? kept : memory,
+            ),
+          });
+        return kept;
+      }
       if (state.memories.length >= maxMemories) {
         throw new Error('Memory is full. Forget something first.');
       }
@@ -58,10 +69,17 @@ export const memories = {
       return memory;
     }),
   // Saves a dream: `change` maps the latest memories to the new ones, and `dreamt` moves forward with them.
-  dream: (dreamt: string, change: (memories: Memory[]) => Memory[]) =>
+  // Resolves false without saving once `signal` has ended the dream, even while the save waited its turn.
+  dream: (
+    dreamt: string,
+    signal: AbortSignal,
+    change: (memories: Memory[]) => Memory[],
+  ) =>
     serially(async () => {
       const state = await read();
+      if (signal.aborted) return false;
       await save({ memories: change(state.memories), dreamt });
+      return true;
     }),
   subscribe(listener: (memories: Memory[]) => void) {
     listeners.add(listener);
