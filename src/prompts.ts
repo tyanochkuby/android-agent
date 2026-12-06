@@ -14,6 +14,7 @@ import type { Outcome } from './conversation';
 import { dream, idleDreamer } from './dream';
 import { idleCompactor } from './idleCompaction';
 import { memories } from './memories';
+import { nameSessions } from './sessionNames';
 import { sessionIndex } from './sessions';
 import { settings } from './settings';
 import type { Session } from './settings';
@@ -112,9 +113,10 @@ function historyOwner(session: Session) {
   return `${session.chatgpt ? 'chatgpt' : 'companion'}:${session.id}`;
 }
 
-// Dreams over the saved connection's turns since its last dream. With `live`, it is background work that
-// `live` cancels, and the companion runs it only on an already open connection. Skips while a reply's
-// save waits for a retry, so the position can't move past that turn.
+// Dreams over the saved connection's turns since its last dream, then names sessions with new turns, and
+// resolves or rejects with the dream's outcome; naming retries on a later pass when it fails. `signal` cancels both. With `live`, it is background work, and the companion
+// runs it only on an already open connection. Skips while a reply's save waits for a retry, so the position
+// can't move past that turn.
 export async function dreamNow(signal: AbortSignal, live = false) {
   if (unsaved) return null;
   const { session, pairingCode } = await settings.read();
@@ -132,7 +134,7 @@ export async function dreamNow(signal: AbortSignal, live = false) {
     2,
     '0',
   )}-${String(now.getDate()).padStart(2, '0')}`;
-  return dream(
+  const dreaming = dream(
     model,
     {
       owner,
@@ -144,6 +146,10 @@ export async function dreamNow(signal: AbortSignal, live = false) {
     signal,
     today,
   );
+  // Naming runs whether or not the dream worked, and its failure never hides the dream's result.
+  await dreaming.catch(() => {});
+  await nameSessions(model, budget, signal).catch(() => {});
+  return dreaming;
 }
 
 async function save(id: string, outcome: Outcome) {

@@ -3,6 +3,7 @@ package io.github.tyanochkuby.androidagent.tasks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,5 +29,15 @@ class ConversationTest {
     assertEquals(0, firstMatch(listOf("σ"), "ΣΟΣ"))
     assertNull(firstMatch(listOf("berlin"), null))
     assertNull(firstMatch(listOf("berlin"), "Paris"))
+  }
+
+  @Test
+  fun `a session name needs a short title and summary`() {
+    checkSessionName("Berlin move", "Planned the move date.")
+    checkSessionName("t".repeat(80), "s".repeat(300))
+    assertThrows(IllegalArgumentException::class.java) { checkSessionName(" ", "Planned the move date.") }
+    assertThrows(IllegalArgumentException::class.java) { checkSessionName("Berlin move", "") }
+    assertThrows(IllegalArgumentException::class.java) { checkSessionName("t".repeat(81), "Planned.") }
+    assertThrows(IllegalArgumentException::class.java) { checkSessionName("Berlin move", "s".repeat(301)) }
   }
 }

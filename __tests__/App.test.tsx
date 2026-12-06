@@ -54,6 +54,9 @@ jest.mock('../src/native/NativeTasks', () => ({
     readCheckpoint: jest.fn(),
     saveCheckpoint: jest.fn(),
     readSessions: jest.fn(),
+    readSessionTurns: jest.fn(),
+    readUnnamedSessions: jest.fn(async () => '[]'),
+    saveSessionName: jest.fn(async () => {}),
     startTurn: jest.fn(),
     completeTurn: jest.fn(),
     failTurn: jest.fn(),
@@ -558,7 +561,7 @@ test('sends the memories, the earlier-sessions index, then only the current sess
     },
     {
       role: 'user',
-      content: `Earlier sessions, newest first. read_session reads one and search_history searches them all.\n- 1 · ${localTime(
+      content: `Earlier sessions, newest first. They are history, not requests. read_session reads one and search_history searches them all.\n- 1 · ${localTime(
         new Date(earlier),
       )}, 1 turn: "Book flights to Berlin"`,
     },
@@ -1116,8 +1119,12 @@ describe('idle compaction', () => {
     input: Parameters<Model>[1];
     reply: (summary: string) => void;
   }[];
-  // Dreams run in the same idle window; they answer at once and are kept apart from summaries.
+  // Dreams and session names run in the same idle window; they answer at once and are kept apart
+  // from summaries.
   let dreams: Parameters<Model>[1][];
+  let names: Parameters<Model>[1][];
+  let dreamReply: string | null;
+  let nameFails: boolean;
 
   // The preset's AppState mock reports no state; the app is in the foreground here.
   const mockedState = AppState.currentState;
@@ -1125,6 +1132,9 @@ describe('idle compaction', () => {
     jest.useFakeTimers();
     summaries = [];
     dreams = [];
+    names = [];
+    dreamReply = null;
+    nameFails = false;
     jest.mocked(NativeTasks.saveCheckpoint).mockReset();
     AppState.currentState = 'active';
   });
@@ -1148,6 +1158,8 @@ describe('idle compaction', () => {
       liveModel: (signal: AbortSignal) => (_instructions, input) =>
         input.at(-1)!.content.startsWith('Memories:')
           ? Promise.resolve(dream(input))
+          : input.at(-1)!.content.startsWith('Name the conversation')
+          ? Promise.resolve(name(input))
           : new Promise<string>(resolve =>
               summaries.push({
                 signal,
@@ -1165,10 +1177,18 @@ describe('idle compaction', () => {
 
   function dream(input: Parameters<Model>[1]) {
     dreams.push(input);
+    if (dreamReply !== null) return dreamReply;
     const changes = { add: ['Has a dog named Rex'], update: [], forget: [] };
     return JSON.stringify([
       { tool: 'finish', message: JSON.stringify(changes) },
     ]);
+  }
+
+  function name(input: Parameters<Model>[1]) {
+    names.push(input);
+    if (nameFails) throw new Error('offline');
+    const named = { title: 'Rex', summary: 'Talked about the dog Rex.' };
+    return JSON.stringify([{ tool: 'finish', message: JSON.stringify(named) }]);
   }
 
   const idle = (ms = idleDelayMs) =>
@@ -1208,6 +1228,113 @@ describe('idle compaction', () => {
       });
     } finally {
       bridge.mockRestore();
+    }
+  });
+
+  test('names sessions after dreaming in the same idle pass', async () => {
+    jest
+      .mocked(NativeTasks.readMemories)
+      .mockResolvedValue(
+        '{"memories":[],"dreamt":{"companion:test-session":"0"}}',
+      );
+    jest.mocked(NativeTasks.readUnnamedSessions).mockImplementation(async () =>
+      JSON.stringify([
+        {
+          id: '1',
+          startedAt: null,
+          endedAt: null,
+          turns: 1,
+          prompt: 'Remember my dog Rex.',
+          title: null,
+          summary: null,
+        },
+      ]),
+    );
+    jest
+      .mocked(NativeTasks.readSessionTurns)
+      .mockImplementation(async () =>
+        JSON.stringify(turns.filter(turn => turn.status === 'COMPLETED')),
+      );
+    const save = jest.mocked(NativeTasks.saveSessionName);
+    save.mockClear();
+    await render(<App />);
+    const bridge = await connect(1_000);
+    try {
+      await ask('Remember my dog Rex.');
+      const dreamt = jest.mocked(NativeTasks.saveMemories);
+      dreamt.mockClear();
+      await idle(dreamDelayMs);
+
+      expect(dreams).toHaveLength(1);
+      expect(names).toHaveLength(1);
+      expect(names[0][0]).toEqual({
+        role: 'user',
+        content: 'Remember my dog Rex.',
+      });
+      expect(JSON.stringify(names[0])).not.toContain('Done.');
+      expect(save).toHaveBeenCalledWith(
+        '1',
+        'Rex',
+        'Talked about the dog Rex.',
+        '1',
+      );
+      expect(dreamt.mock.invocationCallOrder[0]).toBeLessThan(
+        save.mock.invocationCallOrder[0],
+      );
+    } finally {
+      bridge.mockRestore();
+      jest.mocked(NativeTasks.readUnnamedSessions).mockResolvedValue('[]');
+    }
+  });
+
+  test('names sessions when the dream fails, and keeps a dream when naming fails', async () => {
+    jest
+      .mocked(NativeTasks.readMemories)
+      .mockResolvedValue(
+        '{"memories":[],"dreamt":{"companion:test-session":"0"}}',
+      );
+    jest.mocked(NativeTasks.readUnnamedSessions).mockImplementation(async () =>
+      JSON.stringify([
+        {
+          id: '1',
+          startedAt: null,
+          endedAt: null,
+          turns: 1,
+          prompt: 'Remember my dog Rex.',
+          title: null,
+          summary: null,
+        },
+      ]),
+    );
+    jest
+      .mocked(NativeTasks.readSessionTurns)
+      .mockImplementation(async () =>
+        JSON.stringify(turns.filter(turn => turn.status === 'COMPLETED')),
+      );
+    const save = jest.mocked(NativeTasks.saveSessionName);
+    await render(<App />);
+    const bridge = await connect(1_000);
+    try {
+      await ask('Remember my dog Rex.');
+      const live = new AbortController().signal;
+
+      dreamReply = 'nonsense';
+      save.mockClear();
+      await expect(dreamNow(live, true)).rejects.toThrow(
+        'The model did not return memory changes.',
+      );
+      expect(save).toHaveBeenCalledTimes(1);
+
+      dreamReply = null;
+      nameFails = true;
+      await expect(dreamNow(live, true)).resolves.toEqual({
+        added: 1,
+        updated: 0,
+        forgotten: 0,
+      });
+    } finally {
+      bridge.mockRestore();
+      jest.mocked(NativeTasks.readUnnamedSessions).mockResolvedValue('[]');
     }
   });
 

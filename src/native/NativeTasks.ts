@@ -15,6 +15,15 @@ export interface Spec extends TurboModule {
     after: string | null,
     limit: number,
   ): Promise<string>;
+  // Sessions whose newest completed turn came after the turn their name covers, newest first, as JSON.
+  readUnnamedSessions(before: string | null, limit: number): Promise<string>;
+  // Names a session from its prompts up to the completed turn `through`.
+  saveSessionName(
+    session: string,
+    title: string,
+    summary: string,
+    through: string,
+  ): Promise<void>;
   // Completed turns containing every word of `query`, newest first, as JSON.
   searchTurns(query: string, limit: number): Promise<string>;
   readCheckpoint(): Promise<string | null>;

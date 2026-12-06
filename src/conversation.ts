@@ -18,13 +18,16 @@ export type Turn = {
   session?: string | null;
 };
 
-// A session with completed turns: when its first and last turns started, and its first prompt.
-type SessionSummary = {
+// A session with completed turns: when its first and last turns started, its first prompt, and its
+// title and summary once idle naming saved them.
+export type SessionSummary = {
   id: string;
   startedAt: number | null;
   endedAt: number | null;
   turns: number;
   prompt: string;
+  title: string | null;
+  summary: string | null;
 };
 
 type StoredTurn = Omit<Turn, 'tasks'> & { taskIds: string[] };
@@ -80,6 +83,21 @@ export const conversation = {
     );
     return sessions;
   },
+  // Sessions whose newest completed turn came after the turn their name covers, newest first.
+  async unnamedSessions(before: string | null, limit: number) {
+    const sessions: SessionSummary[] = JSON.parse(
+      await NativeTasks.readUnnamedSessions(before, limit),
+    );
+    return sessions;
+  },
+  // Saves the title and summary of `session`, written from its prompts up to the completed turn `through`.
+  // Rejects a blank or long name and a name covering fewer turns than the saved one.
+  nameSession: (
+    session: string,
+    title: string,
+    summary: string,
+    through: string,
+  ) => NativeTasks.saveSessionName(session, title, summary, through),
   // Completed turns of `session` after the turn `after`, oldest first.
   async sessionTurns(session: string, after: string | null, limit: number) {
     const turns: Completed[] = JSON.parse(

@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
 private const val MAX_TEXT = 2_000
+private const val MAX_TITLE = 80
+private const val MAX_SUMMARY = 300
 
 /** A prompt this long after the previous one started begins a new session, as the provider's prompt cache goes cold. */
 internal const val SESSION_GAP_MS = 30 * 60_000L
@@ -34,9 +36,20 @@ data class Turn(
   val replyMatch: Int? = null,
 )
 
-/** A session with at least one completed turn: when its first and last turns started, and its first prompt. */
+/**
+ * A session with at least one completed turn: when its first and last turns started, its first prompt, and its
+ * model-written title and summary once idle naming saved them.
+ */
 @Serializable
-data class SessionSummary(val id: String, val startedAt: Long?, val endedAt: Long?, val turns: Int, val prompt: String)
+data class SessionSummary(
+  val id: String,
+  val startedAt: Long?,
+  val endedAt: Long?,
+  val turns: Int,
+  val prompt: String,
+  val title: String? = null,
+  val summary: String? = null,
+)
 
 /** A model-written summary of every completed turn up to and including [covers]. */
 @Serializable
@@ -58,6 +71,10 @@ internal fun createConversationSchema(db: SQLiteDatabase) {
   db.execSQL("CREATE TABLE IF NOT EXISTS turn_tasks (turn INTEGER NOT NULL, task TEXT NOT NULL, PRIMARY KEY (turn, task))")
   db.execSQL("CREATE TABLE IF NOT EXISTS turn_starts (attempt TEXT PRIMARY KEY, turn INTEGER NOT NULL)")
   db.execSQL("CREATE TABLE IF NOT EXISTS checkpoints (sequence INTEGER PRIMARY KEY, summary TEXT NOT NULL, covers INTEGER NOT NULL)")
+  db.execSQL(
+    "CREATE TABLE IF NOT EXISTS session_names (session INTEGER PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, " +
+      "through INTEGER NOT NULL)",
+  )
   if (DatabaseUtils.queryNumEntries(db, "sqlite_master", "type = 'table' AND name = 'conversation'") > 0L) {
     db.execSQL(
       "INSERT INTO turns (prompt, reply, status, detail, legacy_sequence) " +
@@ -85,6 +102,12 @@ internal fun firstMatch(terms: List<String>, text: String?) =
 internal fun mentionsAll(terms: List<String>, vararg texts: String?) =
   terms.all { term -> texts.any { it?.contains(term, ignoreCase = true) == true } }
 
+/** Rejects a session title or summary that is blank or longer than the session index can show. */
+internal fun checkSessionName(title: String, summary: String) {
+  require(title.isNotBlank() && title.length <= MAX_TITLE) { "Invalid session title." }
+  require(summary.isNotBlank() && summary.length <= MAX_SUMMARY) { "Invalid session summary." }
+}
+
 /** Links a new task to its running turn within the task insert transaction. */
 internal fun linkTaskToTurn(db: SQLiteDatabase, turn: String, task: String) {
   check(DatabaseUtils.queryNumEntries(db, "turns", "sequence = ? AND status = 'RUNNING'", arrayOf(turn)) == 1L) {
@@ -100,7 +123,7 @@ internal fun linkTaskToTurn(db: SQLiteDatabase, turn: String, task: String) {
 
 /**
  * Device-local prompts, replies and turn status. Actions stay in the task journal; a turn only records the IDs of
- * tasks submitted while it ran. Turns group into sessions, each a contiguous run of turns named by its first turn's
+ * tasks submitted while it ran. Turns group into sessions, each a contiguous run of turns identified by its first turn's
  * sequence.
  */
 internal class Conversation(private val database: SQLiteOpenHelper, private val clock: () -> Long = System::currentTimeMillis) {
@@ -187,18 +210,55 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
     completed("sequence > ? ORDER BY sequence LIMIT ?", after ?: "0", limit.toString())
 
   /** Returns up to [limit] sessions with completed turns, newest first, starting below the session [before]. */
-  suspend fun sessions(before: String?, limit: Int): List<SessionSummary> = withContext(Dispatchers.IO) {
+  suspend fun sessions(before: String?, limit: Int): List<SessionSummary> = summaries(
+    "AND t.session < ? GROUP BY t.session",
+    (before?.toLong() ?: Long.MAX_VALUE).toString(), limit.toString(),
+  )
+
+  /**
+   * Returns up to [limit] sessions below the session [before], newest first, whose newest completed turn came after
+   * the turn their name covers, including sessions without a name.
+   */
+  suspend fun unnamedSessions(before: String?, limit: Int): List<SessionSummary> = summaries(
+    "AND t.session < ? GROUP BY t.session HAVING MAX(t.sequence) > COALESCE(MAX(n.through), 0)",
+    (before?.toLong() ?: Long.MAX_VALUE).toString(), limit.toString(),
+  )
+
+  /** Names [session] from its prompts up to the completed turn [through], replacing a name that covers no more. */
+  suspend fun saveSessionName(session: String, title: String, summary: String, through: String): Unit = write { db ->
+    checkSessionName(title, summary)
+    val end = DatabaseUtils.queryNumEntries(db, "turns", "sequence = ? AND session = ? AND status = 'COMPLETED'", arrayOf(through, session))
+    check(end == 1L) { "The name must end at a completed turn of the session." }
+    val named = DatabaseUtils.longForQuery(
+      db, "SELECT COALESCE(MAX(through), 0) FROM session_names WHERE session = ?", arrayOf(session),
+    )
+    check(through.toLong() >= named) { "The name is older than the current one." }
+    val values = ContentValues().apply {
+      put("session", session.toLong())
+      put("title", title)
+      put("summary", summary)
+      put("through", through.toLong())
+    }
+    db.insertWithOnConflict("session_names", null, values, SQLiteDatabase.CONFLICT_REPLACE).also {
+      check(it != -1L) { "Could not save the session name." }
+    }
+  }
+
+  // Sessions with completed turns and their names, grouped by [grouping] and its arguments, then a LIMIT argument.
+  private suspend fun summaries(grouping: String, vararg args: String): List<SessionSummary> = withContext(Dispatchers.IO) {
     database.readableDatabase.rawQuery(
-      "SELECT session, MIN(started_at), MAX(started_at), COUNT(*), (SELECT substr(prompt, 1, 200) FROM turns f " +
-        "WHERE f.session = t.session AND f.status = 'COMPLETED' ORDER BY sequence LIMIT 1) " +
-        "FROM turns t WHERE status = 'COMPLETED' AND session < ? GROUP BY session ORDER BY session DESC LIMIT ?",
-      arrayOf((before?.toLong() ?: Long.MAX_VALUE).toString(), limit.toString()),
+      "SELECT t.session, MIN(t.started_at), MAX(t.started_at), COUNT(*), (SELECT substr(prompt, 1, 200) FROM turns f " +
+        "WHERE f.session = t.session AND f.status = 'COMPLETED' ORDER BY sequence LIMIT 1), MAX(n.title), MAX(n.summary) " +
+        "FROM turns t LEFT JOIN session_names n ON n.session = t.session WHERE t.status = 'COMPLETED' $grouping " +
+        "ORDER BY t.session DESC LIMIT ?",
+      arrayOf(*args),
     ).use { cursor ->
       buildList {
         while (cursor.moveToNext()) {
           add(
             SessionSummary(
               cursor.getString(0), cursor.getLongOrNull(1), cursor.getLongOrNull(2), cursor.getInt(3), cursor.getString(4),
+              cursor.getString(5), cursor.getString(6),
             ),
           )
         }
