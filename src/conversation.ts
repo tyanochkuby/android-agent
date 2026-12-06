@@ -53,15 +53,15 @@ export const conversation = {
   async since(since: string | null, budget: ContextBudget, owner: string) {
     return prefix(
       null,
-      await newest(null, budget.historyTokens, budget, since, owner),
+      await newest(within(null, budget.historyTokens, budget), since, owner),
     );
   },
-  // The newest completed turns of `owner` after `after` that fit the history budget, oldest first.
+  // The newest completed turns of `owner` after `after` that `keep` accepts, oldest first.
   completedSince: (
     after: string | null,
     owner: string,
-    budget: ContextBudget,
-  ) => newest(null, budget.historyTokens, budget, after, owner),
+    keep: (turns: Completed[]) => boolean,
+  ) => newest(keep, after, owner),
   // Saves the prompt as a running turn and returns its ID.
   start: (prompt: string, attempt: string, owner: string | null) =>
     NativeTasks.startTurn(prompt, attempt, owner),
@@ -91,7 +91,10 @@ export const conversation = {
     // Past the limit, send the newest turns that fit without moving the checkpoint.
     const turns = read.complete
       ? read.turns
-      : await newest(checkpoint, limit, budget);
+      : await newest(
+          within(checkpoint, limit, budget),
+          checkpoint?.covers ?? null,
+        );
     return prefix(checkpoint, turns);
   },
   // Summarizes the same input a following prompt would send and saves it as the checkpoint.
@@ -158,13 +161,16 @@ async function uncovered(
   }
 }
 
-// Reads the newest completed turns after `after` that fit in `limit` tokens with the checkpoint,
-// oldest first.
+// Whether turns fit in `limit` tokens with the checkpoint.
+const within =
+  (checkpoint: Checkpoint | null, limit: number, budget: ContextBudget) =>
+  (turns: Completed[]) =>
+    fits(prefix(checkpoint, turns), limit, budget);
+
+// Reads the newest completed turns after `after` that `keep` accepts, oldest first.
 async function newest(
-  checkpoint: Checkpoint | null,
-  limit: number,
-  budget: ContextBudget,
-  after = checkpoint?.covers ?? null,
+  keep: (turns: Completed[]) => boolean,
+  after: string | null,
   owner?: string,
 ) {
   const turns: Completed[] = [];
@@ -177,9 +183,7 @@ async function newest(
       }
       if (turn.status !== 'COMPLETED' || (owner && turn.owner !== owner))
         continue;
-      if (!fits(prefix(checkpoint, [turn, ...turns]), limit, budget)) {
-        return turns;
-      }
+      if (!keep([turn, ...turns])) return turns;
       turns.unshift(turn);
     }
     if (page.length < 20) return turns;

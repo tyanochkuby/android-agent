@@ -124,7 +124,8 @@ export async function dreamNow(signal: AbortSignal, live = false) {
     {
       owner,
       latestId: conversation.latestId,
-      turnsAfter: after => conversation.completedSince(after, owner, budget),
+      turnsAfter: (after, keep) =>
+        conversation.completedSince(after, owner, keep),
       budget,
     },
     signal,

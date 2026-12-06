@@ -8,7 +8,7 @@ import {
   idleDreamer,
   parseDream,
 } from '../src/dream';
-import type { DreamSource } from '../src/dream';
+import type { DreamSource, DreamTurn } from '../src/dream';
 import { maxMemories, memories } from '../src/memories';
 import NativeTasks from '../src/native/NativeTasks';
 
@@ -43,6 +43,17 @@ const source = (
   latestId: string | null,
   turnsAfter: DreamSource['turnsAfter'],
 ) => ({ owner, latestId: async () => latestId, turnsAfter, budget });
+// Reads like the conversation does: the newest turns that `keep` accepts.
+const newestOf =
+  (all: DreamTurn[]): DreamSource['turnsAfter'] =>
+  async (_after, keep) => {
+    const read: DreamTurn[] = [];
+    for (const turn of [...all].reverse()) {
+      if (!keep([turn, ...read])) break;
+      read.unshift(turn);
+    }
+    return read;
+  };
 const finish = (message: object) =>
   JSON.stringify([{ tool: 'finish', message: JSON.stringify(message) }]);
 
@@ -114,12 +125,28 @@ describe('applyDream', () => {
         [asked, learned],
         {
           add: [],
-          update: [{ id: 'm-pzn001', text: 'likes GENMAICHA' }],
+          update: [{ id: 'm-pzn001', text: ' likes GENMAICHA ' }],
           forget: [],
         },
         today,
       ),
     ).toEqual([asked, learned]);
+
+    const other = { id: 'm-old001', text: 'Has a cold', learned: '2026-11-02' };
+    expect(
+      applyDream(
+        [learned, other],
+        {
+          add: [],
+          update: [
+            { id: 'm-pzn001', text: 'Lives in Berlin' },
+            { id: 'm-old001', text: 'lives in berlin' },
+          ],
+          forget: [],
+        },
+        today,
+      ),
+    ).toEqual([{ ...learned, text: 'Lives in Berlin', learned: today }, other]);
   });
 
   test('never changes what the user asked to keep', () => {
@@ -192,7 +219,7 @@ describe('dream', () => {
       ),
     ).resolves.toEqual({ added: 1, updated: 1, forgotten: 0 });
 
-    expect(turnsAfter).toHaveBeenCalledWith('3');
+    expect(turnsAfter).toHaveBeenCalledWith('3', expect.any(Function));
     expect(model.mock.calls[0][1]).toEqual(dreamInput([asked, learned], turns));
     expect(await memories.read()).toEqual({
       memories: [
@@ -222,26 +249,63 @@ describe('dream', () => {
     });
   });
 
-  test('leaves the oldest turns out when the request would not fit', async () => {
-    stored = JSON.stringify({ memories: [], dreamt: { [owner]: '3' } });
-    const long = {
-      id: '4',
-      prompt: 'x'.repeat(budget.requestTokens * 3),
-      reply: null,
-    };
-    const model = jest
-      .fn<ReturnType<Model>, Parameters<Model>>()
-      .mockResolvedValue(finish({ add: [], update: [], forget: [] }));
+  describe('within the request budget', () => {
+    const tooLong = 'x'.repeat(budget.requestTokens * 3);
+    const nothing = finish({ add: [], update: [], forget: [] });
 
-    await dream(
-      model,
-      source('5', async () => [long, turns[1]]),
-      new AbortController().signal,
-      '2026-12-06',
-    );
+    test('leaves the oldest turns out', async () => {
+      stored = JSON.stringify({ memories: [], dreamt: { [owner]: '3' } });
+      const model = jest
+        .fn<ReturnType<Model>, Parameters<Model>>()
+        .mockResolvedValue(nothing);
 
-    expect(model.mock.calls[0][1]).toEqual(dreamInput([], [turns[1]]));
-    expect(JSON.parse(stored!).dreamt).toEqual({ [owner]: '5' });
+      await dream(
+        model,
+        source(
+          '5',
+          newestOf([{ id: '4', prompt: tooLong, reply: null }, turns[1]]),
+        ),
+        new AbortController().signal,
+        '2026-12-06',
+      );
+
+      expect(model.mock.calls[0][1]).toEqual(dreamInput([], [turns[1]]));
+      expect(JSON.parse(stored!).dreamt).toEqual({ [owner]: '5' });
+    });
+
+    test('counts only the prompts it sends, not the replies', async () => {
+      stored = JSON.stringify({ memories: [], dreamt: { [owner]: '3' } });
+      const chatty = { id: '4', prompt: 'I moved to Berlin', reply: tooLong };
+      const model = jest
+        .fn<ReturnType<Model>, Parameters<Model>>()
+        .mockResolvedValue(nothing);
+
+      await dream(
+        model,
+        source('4', newestOf([chatty])),
+        new AbortController().signal,
+        '2026-12-06',
+      );
+
+      expect(model.mock.calls[0][1]).toEqual(dreamInput([], [chatty]));
+    });
+
+    test('moves past a prompt too long to read', async () => {
+      stored = JSON.stringify({ memories: [], dreamt: { [owner]: '3' } });
+      const model = jest.fn<ReturnType<Model>, Parameters<Model>>();
+
+      await expect(
+        dream(
+          model,
+          source('4', newestOf([{ id: '4', prompt: tooLong, reply: null }])),
+          new AbortController().signal,
+          '2026-12-06',
+        ),
+      ).resolves.toBeNull();
+
+      expect(model).not.toHaveBeenCalled();
+      expect(JSON.parse(stored!).dreamt).toEqual({ [owner]: '4' });
+    });
   });
 
   test('starts after the newest turn instead of reading the whole history', async () => {
