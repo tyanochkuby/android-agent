@@ -247,7 +247,7 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
   // Sessions with completed turns and their names, grouped by [grouping] and its arguments, then a LIMIT argument.
   private suspend fun summaries(grouping: String, vararg args: String): List<SessionSummary> = withContext(Dispatchers.IO) {
     database.readableDatabase.rawQuery(
-      "SELECT t.session, MIN(t.started_at), MAX(t.started_at), COUNT(*), (SELECT substr(prompt, 1, 200) FROM turns f " +
+      "SELECT t.session, COALESCE((SELECT started_at FROM turns s WHERE s.sequence = t.session), MIN(t.started_at)), MAX(t.started_at), COUNT(*), (SELECT substr(prompt, 1, 200) FROM turns f " +
         "WHERE f.session = t.session AND f.status = 'COMPLETED' ORDER BY sequence LIMIT 1), MAX(n.title), MAX(n.summary) " +
         "FROM turns t LEFT JOIN session_names n ON n.session = t.session WHERE t.status = 'COMPLETED' $grouping " +
         "ORDER BY t.session DESC LIMIT ?",

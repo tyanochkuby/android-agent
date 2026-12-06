@@ -85,6 +85,8 @@ Each model reply is an ordered list of tool calls, and the results go back to th
 
 Prompts less than 30 minutes apart form a session, and a later prompt starts a new one. Each request sends the memories, a short list of earlier sessions and the current session word for word, so a long chat history doesn't make every request bigger. While Android Agent sits idle, the agent gives each session a short title and summary from your messages, so the list reads as topics. The agent reads an earlier session with `read_session` or searches all of them with `search_history` when you refer to something it doesn't see. The conversation stays on the phone, and every connection, typed or spoken, continues it.
 
+In the chat, a quiet divider marks where each session starts, with its start time and title, such as `Yesterday 09:15 · Berlin move and dinner ideas`. **Sessions** in the chat header lists every session, newest first, with its title or first prompt, summary and turn count. Tap one to read its turns. **Pick a day** opens a calendar that marks the days with sessions and shows one day's sessions. The search box ranks sessions by title, first prompt and summary with fuzzy matching, and lists the messages that contain every word of the query under their sessions.
+
 Screen sharing requires Android 14 or later and is off by default. **Use other apps**, in the chat's message box or in **Settings**, turns it on for every later typed and spoken prompt, with no further question per prompt, until you turn it off. While it is on, the agent can open installed apps, send their visible labels and controls to the connected model, and click or type into a control that matches uniquely on the current screen. Visible labels can contain personal information. Only the latest observation of each app stays in the model context. With the setting off, the screen tools stay advertised and return a setup error.
 
 On Android 14 and later, `get_screen` also takes a screenshot of the app the agent is working in, but only when the model asks for one during a prompt. Screenshots of secure windows are refused. Taken screenshots stay in app-private storage for later prompts, up to 24, scoped to the signed-in account; `list_screenshots` and `read_screenshot` reach them by ID. Turning the setting off or signing out deletes them. Direct ChatGPT sign-in sends the image to the model. The companion connection is text-only and gets the visible text instead.
@@ -134,3 +136,5 @@ The live [Maps workflow](integration/mapsWorkflow.ts) is a separate smoke exampl
 ## License
 
 [MIT](LICENSE)
+
+`src/searchRanking.ts` is ported from [T3 Code](https://github.com/pingdotgg/t3code), Copyright (c) 2026 T3 Tools Inc., under the MIT license included in that file.

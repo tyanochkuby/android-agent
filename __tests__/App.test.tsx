@@ -13,6 +13,8 @@ import { dreamNow } from '../src/prompts';
 import { idleDelayMs } from '../src/idleCompaction';
 import { voiceTurn } from '../src/voice';
 import { settings } from '../src/settings';
+import type { SessionSummary } from '../src/conversation';
+import { fullDay, monthLabel } from '../src/sessionBrowser';
 
 jest.mock(
   'react-native-safe-area-context',
@@ -53,8 +55,9 @@ jest.mock('../src/native/NativeTasks', () => ({
     readCompletedTurns: jest.fn(),
     readCheckpoint: jest.fn(),
     saveCheckpoint: jest.fn(),
-    readSessions: jest.fn(),
+    readSessions: jest.fn(async () => '[]'),
     readSessionTurns: jest.fn(),
+    searchTurns: jest.fn(async () => '[]'),
     readUnnamedSessions: jest.fn(async () => '[]'),
     saveSessionName: jest.fn(async () => {}),
     startTurn: jest.fn(),
@@ -94,6 +97,7 @@ type StoredTurn = {
   taskIds: string[];
   owner?: string | null;
   session?: string;
+  startedAt?: number | null;
 };
 let turns: StoredTurn[];
 
@@ -1111,6 +1115,278 @@ test('pages through earlier turns', async () => {
   await fireEvent.press(screen.getByRole('button', { name: 'Show earlier' }));
   expect(screen.getByText('Prompt 1')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Show earlier' })).toBeNull();
+});
+
+describe('sessions', () => {
+  const now = new Date();
+  const at = (daysAgo: number, hours: number, minutes: number) =>
+    new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - daysAgo,
+      hours,
+      minutes,
+    ).getTime();
+  const session = (
+    id: string,
+    startedAt: number | null,
+    prompt: string,
+    name: { title: string; summary: string } | null = null,
+    turnCount = 1,
+  ): SessionSummary => ({
+    id,
+    startedAt,
+    endedAt: startedAt,
+    turns: turnCount,
+    prompt,
+    title: name?.title ?? null,
+    summary: name?.summary ?? null,
+  });
+  const berlin = {
+    title: 'Berlin move and dinner ideas',
+    summary: 'Planned the move date and asked for vegetarian recipes.',
+  };
+  let saved: SessionSummary[];
+
+  beforeEach(() => {
+    saved = [];
+    jest
+      .mocked(NativeTasks.readSessions)
+      .mockImplementation(async (before, limit) => {
+        if (limit < 1 || limit > 20)
+          throw new Error('Read between 1 and 20 sessions.');
+        return JSON.stringify(
+          saved
+            .filter(({ id }) => before === null || Number(id) < Number(before))
+            .sort((a, b) => Number(b.id) - Number(a.id))
+            .slice(0, limit),
+        );
+      });
+  });
+
+  const openSessions = () =>
+    fireEvent.press(screen.getByRole('button', { name: 'Sessions' }));
+  const sessionRows = () =>
+    screen
+      .getAllByRole('button')
+      .filter(
+        row => row.props.accessibilityHint === "Shows this session's messages.",
+      )
+      .map(row => row.props.accessibilityLabel);
+
+  test('marks where each session starts in the chat, with its title once named', async () => {
+    const turn = (id: string, sessionId: string, startedAt: number | null) => ({
+      id,
+      prompt: `Prompt ${id}`,
+      reply: `Reply ${id}`,
+      status: 'COMPLETED',
+      detail: null,
+      taskIds: [],
+      session: sessionId,
+      startedAt,
+    });
+    turns = [
+      turn('1', '1', null),
+      turn('2', '2', at(1, 9, 15)),
+      turn('3', '2', at(1, 9, 20)),
+      turn('4', '4', at(0, 14, 2)),
+    ];
+    saved = [
+      session('1', null, 'Prompt 1'),
+      session('2', at(1, 9, 15), 'Prompt 2', berlin, 2),
+      session('4', at(0, 14, 2), 'Prompt 4'),
+    ];
+
+    await render(<App />);
+
+    expect(
+      await screen.findByText('Yesterday 09:15 · Berlin move and dinner ideas'),
+    ).toBeTruthy();
+    expect(screen.getByText('Today 14:02')).toBeTruthy();
+    expect(screen.getByText('Earlier')).toBeTruthy();
+    expect(
+      screen.getAllByRole('header', { name: /^(Earlier|Yesterday|Today)/ }),
+    ).toHaveLength(3);
+    expect(NativeTasks.readSessions).toHaveBeenLastCalledWith('5', 20);
+  });
+
+  test('lists sessions newest first and pages through earlier ones', async () => {
+    saved = Array.from({ length: 21 }, (_, index) =>
+      session(String(index + 1), at(2, 10, index), `Errand ${index + 1}`),
+    );
+    saved.push(session('22', at(1, 9, 15), 'Plan the move', berlin, 3));
+    await render(<App />);
+    await openSessions();
+
+    expect(screen.getByRole('header', { name: 'Sessions' })).toBeTruthy();
+    const rows = sessionRows();
+    expect(rows).toHaveLength(20);
+    expect(rows[0]).toBe(
+      `Berlin move and dinner ideas. Yesterday 09:15 · 3 turns. ${berlin.summary}`,
+    );
+    expect(rows[1]).toMatch(/^Errand 21\. .* · 1 turn$/);
+    expect(screen.queryByText('Errand 2')).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Show earlier' }));
+    expect(sessionRows()).toHaveLength(22);
+    expect(screen.queryByRole('button', { name: 'Show earlier' })).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Back to chat' }));
+    expect(screen.getByRole('header', { name: 'Android Agent' })).toBeTruthy();
+  });
+
+  test('ranks a title match above a summary match and finds messages', async () => {
+    saved = [
+      session('1', at(3, 10, 0), 'What can I cook?', {
+        title: 'Dinner ideas',
+        summary: 'Picked a recipe.',
+      }),
+      session('2', at(2, 10, 0), 'Plans for Saturday', {
+        title: 'Weekend plans',
+        summary: 'Booked a table for dinner.',
+      }),
+      session('3', at(1, 10, 0), 'Book the car service'),
+    ];
+    jest.mocked(NativeTasks.searchTurns).mockResolvedValueOnce(
+      JSON.stringify([
+        {
+          id: '9',
+          prompt: 'Any dinner ideas for tonight?',
+          reply: 'Try a mushroom risotto.',
+          startedAt: at(3, 10, 0),
+          session: '1',
+        },
+      ]),
+    );
+    await render(<App />);
+    await openSessions();
+
+    await fireEvent.changeText(
+      screen.getByLabelText('Search sessions'),
+      'dinner',
+    );
+    expect(sessionRows().slice(0, 2)).toEqual([
+      expect.stringMatching(/^Dinner ideas\./),
+      expect.stringMatching(/^Weekend plans\./),
+    ]);
+    expect(screen.queryByText('Book the car service')).toBeNull();
+    expect(
+      await screen.findByText('You: Any dinner ideas for tonight?'),
+    ).toBeTruthy();
+    expect(NativeTasks.searchTurns).toHaveBeenCalledWith('dinner', 20);
+
+    await fireEvent.changeText(screen.getByLabelText('Search sessions'), 'dnr');
+    expect(sessionRows()).toEqual([expect.stringMatching(/^Dinner ideas\./)]);
+    expect(await screen.findByText(/No message contains/)).toBeTruthy();
+  });
+
+  test('tells when message search failed and searches again', async () => {
+    jest
+      .mocked(NativeTasks.searchTurns)
+      .mockRejectedValueOnce(new Error('Database locked'))
+      .mockResolvedValueOnce('[]');
+    await render(<App />);
+    await openSessions();
+
+    await fireEvent.changeText(screen.getByLabelText('Search sessions'), 'tea');
+    expect(await screen.findByText('Could not search messages.')).toBeTruthy();
+    expect(screen.queryByText(/No message contains/)).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/No message contains/)).toBeTruthy();
+    expect(NativeTasks.searchTurns).toHaveBeenLastCalledWith('tea', 20);
+  });
+
+  test('picks a day in the calendar to show its sessions', async () => {
+    const earlier = new Date(now.getFullYear(), now.getMonth() - 1, 15, 10);
+    saved = [
+      session('1', earlier.getTime(), 'Older errand'),
+      session('2', at(0, 8, 0), 'Fresh errand'),
+    ];
+    await render(<App />);
+    await openSessions();
+    await fireEvent.press(screen.getByRole('button', { name: 'Pick a day' }));
+
+    expect(
+      screen.getByText(monthLabel(now.getFullYear(), now.getMonth())),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', {
+        name: `Today, ${fullDay(now)}, 1 session`,
+      }),
+    ).toBeTruthy();
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Previous month' }),
+    );
+    const empty = new Date(earlier.getFullYear(), earlier.getMonth(), 16);
+    expect(
+      screen.getByRole('button', { name: `${fullDay(empty)}, no sessions` })
+        .props.accessibilityState.disabled,
+    ).toBe(true);
+    await fireEvent.press(
+      screen.getByRole('button', { name: `${fullDay(earlier)}, 1 session` }),
+    );
+
+    expect(screen.getByRole('header', { name: fullDay(earlier) })).toBeTruthy();
+    expect(sessionRows()).toEqual([expect.stringMatching(/^Older errand\./)]);
+    await fireEvent.press(screen.getByRole('button', { name: 'Show all' }));
+    expect(sessionRows()).toHaveLength(2);
+  });
+
+  test('opens a session to read its turns and goes back to the list', async () => {
+    saved = [session('3', at(1, 9, 15), 'Find flats in Berlin', berlin, 2)];
+    jest
+      .mocked(NativeTasks.readSessionTurns)
+      .mockImplementation(async (id, after) =>
+        JSON.stringify(
+          id === '3' && after === null
+            ? [
+                { id: '3', prompt: 'Find flats in Berlin', reply: 'Found 3.' },
+                { id: '4', prompt: 'Vegetarian recipes?', reply: 'Try dal.' },
+              ]
+            : [],
+        ),
+      );
+    await render(<App />);
+    await openSessions();
+    await fireEvent.press(
+      screen.getByRole('button', { name: /^Berlin move and dinner ideas\./ }),
+    );
+
+    expect(
+      screen.getByRole('header', { name: 'Berlin move and dinner ideas' }),
+    ).toBeTruthy();
+    expect(screen.getByText('Find flats in Berlin')).toBeTruthy();
+    expect(screen.getByText('Try dal.')).toBeTruthy();
+    expect(NativeTasks.readSessionTurns).toHaveBeenCalledWith('3', null, 20);
+
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Back to sessions' }),
+    );
+    expect(sessionRows()).toHaveLength(1);
+  });
+
+  test('tries a session page again after it failed', async () => {
+    saved = [session('3', at(1, 9, 15), 'Find flats in Berlin', berlin)];
+    jest
+      .mocked(NativeTasks.readSessionTurns)
+      .mockRejectedValueOnce(new Error('Database locked'))
+      .mockResolvedValueOnce(
+        JSON.stringify([
+          { id: '3', prompt: 'Find flats in Berlin', reply: 'Found 3.' },
+        ]),
+      );
+    await render(<App />);
+    await openSessions();
+    await fireEvent.press(
+      screen.getByRole('button', { name: /^Berlin move and dinner ideas\./ }),
+    );
+    expect(screen.getByText('Could not load this session.')).toBeTruthy();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByText('Found 3.')).toBeTruthy();
+    expect(screen.queryByText('Could not load this session.')).toBeNull();
+  });
 });
 
 describe('idle compaction', () => {

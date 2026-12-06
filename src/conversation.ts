@@ -31,7 +31,7 @@ export type SessionSummary = {
 };
 
 type StoredTurn = Omit<Turn, 'tasks'> & { taskIds: string[] };
-type Completed = Pick<
+export type Completed = Pick<
   Turn,
   'id' | 'prompt' | 'reply' | 'startedAt' | 'session'
 > & {
@@ -43,6 +43,8 @@ type Checkpoint = { summary: string; covers: string };
 
 export type Outcome = { reply: string } | { failure: string };
 
+// The most sessions native reads at once.
+const sessionPage = 20;
 const summaryHeading = 'Summary of earlier conversation turns:\n';
 const summaryRequest = `Summarize the conversation above, including any earlier summary, so the summary can replace it. Keep names, facts, preferences, decisions and outcomes the user may refer to later. Do not call Android tools. Reply with only a finish call whose message is the summary, at most 2,000 characters.`;
 
@@ -51,6 +53,22 @@ async function readTurns(limit: number, before: string | null = null) {
     await NativeTasks.readConversation(before, limit),
   );
   return turns;
+}
+
+// Sessions before the session `before`, newest first, read a page at a time while `more` accepts the
+// oldest session read so far.
+async function sessionsDown(
+  before: string | null,
+  more: (oldest: SessionSummary) => boolean,
+) {
+  const all: SessionSummary[] = [];
+  for (;;) {
+    const page = await conversation.sessions(before, sessionPage);
+    all.push(...page);
+    const oldest = page.at(-1);
+    if (page.length < sessionPage || !oldest || !more(oldest)) return all;
+    before = oldest.id;
+  }
 }
 
 export const conversation = {
@@ -82,6 +100,21 @@ export const conversation = {
       await NativeTasks.readSessions(before, limit),
     );
     return sessions;
+  },
+  // Every session with completed turns, newest first, for browsing and searching them all.
+  allSessions: () => sessionsDown(null, () => true),
+  // The titles of the named sessions among `ids`, by ID, read from the newest of `ids` down to the oldest.
+  async titles(ids: string[]) {
+    const titles = new Map<string, string>();
+    if (!ids.length) return titles;
+    const sorted = ids.map(BigInt).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const sessions = await sessionsDown(
+      String(sorted[sorted.length - 1] + BigInt(1)),
+      oldest => BigInt(oldest.id) > sorted[0],
+    );
+    for (const { id, title } of sessions)
+      if (title && ids.includes(id)) titles.set(id, title);
+    return titles;
   },
   // Sessions whose newest completed turn came after the turn their name covers, newest first.
   async unnamedSessions(before: string | null, limit: number) {
