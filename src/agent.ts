@@ -33,6 +33,22 @@ export type NewTask = {
   date?: string;
   time?: string;
 };
+
+// The tools the agent may call in each Google app the user can turn on. Native code enforces the same lists.
+export const googleApps = {
+  calendar: [
+    'list_calendars',
+    'list_events',
+    'search_events',
+    'get_event',
+    'suggest_time',
+    'create_event',
+    'update_event',
+    'respond_to_event',
+  ],
+};
+export type GoogleApp = keyof typeof googleApps;
+
 type Decision =
   | { tool: 'set_timer'; seconds: number; label?: string }
   | { tool: 'list_timers' }
@@ -40,6 +56,13 @@ type Decision =
   | { tool: 'add_task'; task: NewTask }
   | { tool: 'list_tasks'; completed?: true }
   | { tool: 'complete_task'; id: string }
+  | { tool: 'load_tools'; app: GoogleApp; names: string[] }
+  | {
+      tool: 'google';
+      app: GoogleApp;
+      name: string;
+      arguments: Record<string, unknown>;
+    }
   | { tool: 'open_settings'; page: SettingsPage }
   | { tool: 'find_apps'; name: string }
   | { tool: 'open_app'; packageName: string; url?: string }
@@ -86,7 +109,7 @@ Use nextPackage:"sharesheet" when clicking Share to open Android’s chooser. Th
 To verify a page opened, add "verifyLabel":"Page title" to click. The current app is expected unless you set verifyPackage to a system app package. For Wallpaper & style use "verifyPackage":"wallpaper". Wait for landing_verified. If you get issued, observe the current page.
 Match one control by exact label, description, or resourceId. Editable labels show hints. Use editable:false to distinguish buttons from fields. Use {"focused":true} for an unlabeled focused editor. Keyboard submit needs canSubmit on the focused editor and its exact text. Otherwise click a visible Search button. Observe the outcome after dispatch. Change the action or screen before retrying a failure.`;
 
-// Tools grouped by what they reach, so a group can later be loaded on demand instead of listed here.
+// Tools grouped by what they reach. Google apps are listed by tool name only; the model loads the schemas it needs.
 const toolGroups = {
   timers: `{"tool":"set_timer","seconds":300,"label":"Pasta"} starts a timer that rings with a notification. label is optional.
 {"tool":"list_timers"} lists running timers with their IDs and remaining seconds.
@@ -94,6 +117,8 @@ const toolGroups = {
   googleTasks: `{"tool":"add_task","title":"Call mom","date":"2026-12-24","time":"17:00"} adds a task to the user's Google Tasks. With a date and time, Google notifies the user then, so use it for reminders. notes, date and time are optional; time needs date. Use the local time given with the request.
 {"tool":"list_tasks"} lists open Google Tasks with their IDs, dates and times. Add "completed":true to include finished ones.
 {"tool":"complete_task","id":"..."} marks one Google Task done.`,
+  google: `Other Google apps work once the user turns them on in Settings. Load the descriptions and input schemas of the tools you need with {"tool":"load_tools","app":"calendar","names":["list_events"]}, then call one with {"tool":"google","app":"calendar","name":"list_events","arguments":{...}}. Loaded tools stay available for the rest of the request.
+calendar: ${googleApps.calendar.join(', ')}`,
 };
 
 const protocol = `Return a JSON array of one to eight tool calls. Calls run in order.
@@ -200,6 +225,7 @@ const omitted = 'Earlier observation omitted.';
 const readOnly = new Set<Decision['tool']>([
   'list_timers',
   'list_tasks',
+  'load_tools',
   'find_apps',
   'observe_ui',
   'get_screen',
@@ -215,6 +241,8 @@ const offScreen = new Set<Decision['tool']>([
   'add_task',
   'list_tasks',
   'complete_task',
+  'load_tools',
+  'google',
 ]);
 
 // The screen moved between reading and acting, so running the same call again can succeed.
@@ -279,6 +307,10 @@ function newTask({
   };
 }
 
+function googleApp(app: unknown): app is GoogleApp {
+  return typeof app === 'string' && Object.hasOwn(googleApps, app);
+}
+
 function parseDecision(value: unknown): Decision {
   if (!isRecord(value)) throw new Error('Invalid model decision.');
   const { tool, seconds, label, packageName, match, text, message, id } = value;
@@ -308,6 +340,30 @@ function parseDecision(value: unknown): Decision {
     case 'complete_task':
       if (typeof id === 'string' && googleTaskId.test(id)) return { tool, id };
       break;
+    case 'load_tools': {
+      const { app, names } = value;
+      if (
+        googleApp(app) &&
+        Array.isArray(names) &&
+        names.length >= 1 &&
+        names.every(name => googleApps[app].includes(name))
+      )
+        return { tool, app, names: [...new Set<string>(names)] };
+      break;
+    }
+    case 'google': {
+      const { app, name } = value;
+      const args = value.arguments ?? {};
+      if (
+        googleApp(app) &&
+        typeof name === 'string' &&
+        googleApps[app].includes(name) &&
+        isRecord(args) &&
+        JSON.stringify(args).length <= 20_000
+      )
+        return { tool, app, name, arguments: args };
+      break;
+    }
     case 'open_settings':
       if (value.page === 'security' || value.page === 'about')
         return { tool, page: value.page };
@@ -439,6 +495,13 @@ export type AgentTools = {
   addTask: (task: NewTask) => Promise<unknown>;
   listTasks: (completed: boolean) => Promise<unknown[]>;
   completeTask: (id: string) => Promise<unknown>;
+  // Descriptions and input schemas of an app's tools, and a call to one of them.
+  loadGoogleTools: (app: GoogleApp, names: string[]) => Promise<unknown>;
+  callGoogle: (
+    app: GoogleApp,
+    name: string,
+    args: Record<string, unknown>,
+  ) => Promise<unknown>;
   openSettings?: (page: SettingsPage) => Promise<string>;
   findApps?: (name: string) => Promise<unknown>;
   openApp: (
@@ -686,6 +749,16 @@ export async function runAgent(
         return { tasks: await tools.listTasks(decision.completed === true) };
       case 'complete_task':
         return tools.completeTask(decision.id);
+      case 'load_tools':
+        return {
+          tools: await tools.loadGoogleTools(decision.app, decision.names),
+        };
+      case 'google':
+        return tools.callGoogle(
+          decision.app,
+          decision.name,
+          decision.arguments,
+        );
       case 'find_apps':
         requireScreen();
         if (!tools.findApps) throw new Error('App lookup is unavailable.');

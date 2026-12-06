@@ -37,19 +37,22 @@ Task journals from earlier builds can hold Clock timer steps. They read as absen
 
 Google Play limits `USE_EXACT_ALARM` to apps whose core function is an alarm clock or calendar. A Play build would need `SCHEDULE_EXACT_ALARM` with its runtime grant instead.
 
-## Google Tasks
+## Google
 
 Reminders and to-dos live in the user's Google Tasks rather than in Android Agent, so they show in Google's apps and notify on every signed-in device. Android Agent only owns state that no service holds for it, like timers and its conversation.
 
-`GoogleTasks` calls Google's Tasks MCP server at `tasksmcp.googleapis.com/mcp/v1self`. The server is stateless: each tool call is one JSON-RPC `tools/call` POST, with no session handshake and no project header. The agent's `add_task`, `list_tasks` and `complete_task` map to the server's `create_task`, `list_tasks` and `complete_task`, and results come back trimmed to ID, title, notes, date, time and completion. `add_task` sends the phone's time zone, and a task with a date and time is a reminder Google notifies at that time. The other server tools, such as editing and deleting, aren't offered yet.
+`Google` reaches Google's Workspace MCP servers, such as `tasksmcp.googleapis.com/mcp/v1self`. The servers are stateless: each tool call is one JSON-RPC `tools/call` POST, with no session handshake and no project header. The agent's `add_task`, `list_tasks` and `complete_task` map to the server's `create_task`, `list_tasks` and `complete_task`, and results come back trimmed to ID, title, notes, date, time and completion. `add_task` sends the phone's time zone, and a task with a date and time is a reminder Google notifies at that time. The other Tasks tools, such as editing and deleting, aren't offered yet.
 
-Access comes from Google Play services' `AuthorizationClient` for the Tasks and email scopes. Google matches the request to an Android OAuth client by package name and signing-key SHA-1, so the app holds no client ID, secret or refresh token. Sign-in shows Google's account picker and consent once, and later calls get access tokens silently. Android Agent stores only the account's email. A 401 clears the cached token and retries once. If the access was revoked elsewhere, the next call signs out and asks the user to sign in again. **Sign out of Google** revokes the access.
+Other Google apps mirror Google's own tools instead of wrapping each one, starting with Calendar. The protocol names each app's allowed tools, and `load_tools {app, names}` returns the descriptions and input schemas of the ones the model picks. The model then calls `google {app, name, arguments}`, which `Google` passes through as `tools/call`. Loaded schemas stay in that request's input, so the next request loads them again from a list cached for the app's process. Loading per tool keeps a request from carrying every schema of an app, about 26 KB for Calendar. `Google` drops output schemas and output-only fields before the model sees a schema. It returns a result's structured content, or else its text, and cuts anything longer than 24,000 characters.
+
+`GoogleApp` holds each app's server, scopes and allowed tools, and `googleApps` in `agent.ts` repeats the names for the prompt and for validation. Native code checks both the app and the tool, so the model can't reach a tool the lists leave out. In personal mode Google itself leaves out deleting events and tasks.
+
+Access comes from Google Play services' `AuthorizationClient` for the Tasks and email scopes, plus the scopes of each app the user turns on in Settings. Turning an app on asks Google for its scopes then, with Android Agent in front, so the agent never needs consent in the middle of a request, such as a voice one. Turning an app off stops the agent from using it; Google keeps the grant until sign-out. Google matches the request to an Android OAuth client by package name and signing-key SHA-1, so the app holds no client ID, secret or refresh token. Sign-in shows Google's account picker and consent once, and later calls get access tokens silently. Android Agent stores only the account's email. A 401 clears the cached token and retries once. If the access was revoked elsewhere, the next call signs out and asks the user to sign in again. **Sign out of Google** revokes the access.
 
 The OAuth client lives in a personal-mode Google Cloud project, which works only for the account that created it and needs no verification. Shipping to other users would need a verified project.
 
 Each prompt carries the phone's local date and time as a suffix, so the model can turn `tomorrow at 5` into a date and time. Later requests repeat that prompt without the suffix, so the provider cache misses from the previous prompt on. That costs one turn of uncached tokens, against a model round trip that a separate time tool would add to every reminder.
 
-The protocol lists tools by group, timers and Google Tasks so far. When more Google services join, a group can be loaded on demand instead of always listed.
 
 ## Conversation
 

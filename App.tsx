@@ -24,7 +24,8 @@ import { chatgpt } from './src/chatgpt';
 import type { Account, Connection } from './src/chatgpt';
 import { companion, companionAvailable } from './src/companion';
 import { conversation } from './src/conversation';
-import { googleAccount } from './src/googleTasks';
+import type { GoogleApp } from './src/agent';
+import { googleAccount } from './src/google';
 import type { Outcome, Turn } from './src/conversation';
 import {
   ask,
@@ -627,7 +628,7 @@ export default function App() {
             {feedback}
           </View>
 
-          <GoogleTasksPanel />
+          <GooglePanel />
 
           {companionAvailable && !connected && (
             <View style={styles.panel}>
@@ -1082,19 +1083,29 @@ function Screen({ children }: { children: React.ReactNode }) {
 const ripple = { color: '#FFFFFF22' };
 const primaryRipple = { color: '#19220F33' };
 
-// Signs in to the Google account whose Google Tasks the agent adds to, lists and completes.
-function GoogleTasksPanel() {
+// Labels for the Google apps the user can turn on besides Tasks.
+const googleAppLabels: Record<GoogleApp, { label: string; hint: string }> = {
+  calendar: {
+    label: 'Google Calendar',
+    hint: 'Read and change your events, answer invitations and find free time.',
+  },
+};
+
+// Signs in to the Google account the agent uses for Google Tasks, and turns other Google apps on and off.
+function GooglePanel() {
   const [account, setAccount] = useState<string | null>(null);
+  const [apps, setApps] = useState<GoogleApp[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     googleAccount.read().then(setAccount, () => {});
+    googleAccount.apps().then(setApps, () => {});
   }, []);
-  function change(action: () => Promise<string | null>) {
+  function change(action: () => Promise<void>) {
     setBusy(true);
     setError('');
     action()
-      .then(setAccount, cause =>
+      .catch(cause =>
         setError(cause instanceof Error ? cause.message : 'Try again.'),
       )
       .finally(() => setBusy(false));
@@ -1102,13 +1113,31 @@ function GoogleTasksPanel() {
   return (
     <View style={styles.panel}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>
-        Google Tasks
+        Google
       </Text>
       <Text style={styles.body}>
         {account
           ? `Signed in as ${account}. The agent can add, list and complete your Google Tasks, and a task with a time reminds you.`
           : 'Sign in with Google so the agent can add, list and complete your Google Tasks, including reminders.'}
       </Text>
+      {account &&
+        (Object.keys(googleAppLabels) as GoogleApp[]).map(app => (
+          <Toggle
+            key={app}
+            label={googleAppLabels[app].label}
+            hint={googleAppLabels[app].hint}
+            checked={apps.includes(app)}
+            disabled={busy}
+            onPress={() =>
+              change(async () => {
+                await (apps.includes(app)
+                  ? googleAccount.disable(app)
+                  : googleAccount.enable(app));
+                setApps(await googleAccount.apps());
+              })
+            }
+          />
+        ))}
       {account ? (
         <TextButton
           label="Sign out of Google"
@@ -1117,7 +1146,8 @@ function GoogleTasksPanel() {
           onPress={() =>
             change(async () => {
               await googleAccount.signOut();
-              return null;
+              setAccount(null);
+              setApps([]);
             })
           }
         />
@@ -1126,7 +1156,9 @@ function GoogleTasksPanel() {
           label="Sign in with Google"
           busy={busy}
           disabled={busy}
-          onPress={() => change(googleAccount.signIn)}
+          onPress={() =>
+            change(async () => setAccount(await googleAccount.signIn()))
+          }
         />
       )}
       {!!error && (

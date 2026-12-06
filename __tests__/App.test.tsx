@@ -43,6 +43,9 @@ jest.mock('../src/native/NativeTasks', () => ({
     googleAccount: jest.fn(async () => null),
     googleSignIn: jest.fn(),
     googleSignOut: jest.fn(),
+    googleApps: jest.fn(async () => '[]'),
+    enableGoogleApp: jest.fn(),
+    disableGoogleApp: jest.fn(),
     startTimer: jest.fn(),
     readConversation: jest.fn(),
     readCompletedTurns: jest.fn(),
@@ -500,6 +503,24 @@ test('signs in to Google Tasks from Settings and signs out', async () => {
   expect(
     screen.getByRole('button', { name: 'Sign in with Google' }),
   ).toBeTruthy();
+});
+
+test('turns Google apps on and off from Settings', async () => {
+  jest.mocked(NativeTasks.googleAccount).mockResolvedValueOnce('me@gmail.com');
+  await render(<App />);
+  await openSettings();
+  const calendar = () =>
+    screen.getByRole('switch', { name: 'Google Calendar' });
+  expect(calendar().props.accessibilityState.checked).toBe(false);
+
+  jest.mocked(NativeTasks.googleApps).mockResolvedValueOnce('["calendar"]');
+  await fireEvent.press(calendar());
+  expect(NativeTasks.enableGoogleApp).toHaveBeenCalledWith('calendar');
+  expect(calendar().props.accessibilityState.checked).toBe(true);
+
+  await fireEvent.press(calendar());
+  expect(NativeTasks.disableGoogleApp).toHaveBeenCalledWith('calendar');
+  expect(calendar().props.accessibilityState.checked).toBe(false);
 });
 
 test('shows why Google sign-in failed', async () => {

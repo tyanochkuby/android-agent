@@ -6,7 +6,13 @@ import {
   requestSize,
   runAgent,
 } from '../src/agent';
-import type { AgentTools, Model, NewTask, Screenshot } from '../src/agent';
+import type {
+  AgentTools,
+  GoogleApp,
+  Model,
+  NewTask,
+  Screenshot,
+} from '../src/agent';
 
 function device() {
   return {
@@ -16,6 +22,14 @@ function device() {
     addTask: jest.fn<ReturnType<AgentTools['addTask']>, [NewTask]>(),
     listTasks: jest.fn<ReturnType<AgentTools['listTasks']>, [boolean]>(),
     completeTask: jest.fn<ReturnType<AgentTools['completeTask']>, [string]>(),
+    loadGoogleTools: jest.fn<
+      ReturnType<AgentTools['loadGoogleTools']>,
+      [GoogleApp, string[]]
+    >(),
+    callGoogle: jest.fn<
+      ReturnType<AgentTools['callGoogle']>,
+      [GoogleApp, string, Record<string, unknown>]
+    >(),
     openSettings: jest.fn().mockResolvedValue('issued'),
     findApps: jest.fn().mockResolvedValue([]),
     openApp: jest.fn().mockResolvedValue(undefined),
@@ -123,6 +137,73 @@ test('adds, lists and completes Google Tasks with screen sharing off', async () 
   expect(tools.listTasks).toHaveBeenCalledWith(true);
   expect(tools.completeTask).toHaveBeenCalledWith('jqlQa9rGhNLD87b0');
   expect(tools.observeUi).not.toHaveBeenCalled();
+});
+
+test('loads and calls Google tools with screen sharing off', async () => {
+  const tools = device();
+  const listEvents = {
+    name: 'list_events',
+    description: 'Lists events.',
+    inputSchema: { type: 'object' },
+  };
+  tools.loadGoogleTools.mockResolvedValue([listEvents]);
+  tools.callGoogle.mockResolvedValue({ events: [] });
+  const model = jest
+    .fn<ReturnType<Model>, Parameters<Model>>()
+    .mockResolvedValueOnce(
+      JSON.stringify([
+        {
+          tool: 'load_tools',
+          app: 'calendar',
+          names: ['list_events', 'list_events'],
+        },
+      ]),
+    )
+    .mockResolvedValueOnce(
+      JSON.stringify([
+        {
+          tool: 'google',
+          app: 'calendar',
+          name: 'list_events',
+          arguments: { startTime: '2026-12-07T00:00:00+01:00' },
+        },
+      ]),
+    )
+    .mockResolvedValueOnce('[{"tool":"finish","message":"Nothing tomorrow."}]');
+
+  await expect(runAgent('Anything tomorrow?', model, tools)).resolves.toBe(
+    'Nothing tomorrow.',
+  );
+  expect(tools.loadGoogleTools).toHaveBeenCalledWith('calendar', [
+    'list_events',
+  ]);
+  expect(tools.callGoogle).toHaveBeenCalledWith('calendar', 'list_events', {
+    startTime: '2026-12-07T00:00:00+01:00',
+  });
+  expect(JSON.parse(model.mock.calls[1][1].at(-1)!.content)).toEqual({
+    toolResults: [{ tool: 'load_tools', result: { tools: [listEvents] } }],
+  });
+  expect(model.mock.calls[2][1].at(-1)!.screenData).toBeUndefined();
+});
+
+test('rejects Google tools the agent may not use', async () => {
+  const tools = device();
+  const model = decisions(
+    {
+      tool: 'google',
+      app: 'calendar',
+      name: 'delete_event',
+      arguments: { eventId: 'e1' },
+    },
+    { tool: 'load_tools', app: 'drive', names: ['search_files'] },
+    { tool: 'finish', message: 'Sorry.' },
+  );
+
+  await expect(runAgent('Filter my mail', model, tools)).resolves.toBe(
+    'Sorry.',
+  );
+  expect(tools.callGoogle).not.toHaveBeenCalled();
+  expect(tools.loadGoogleTools).not.toHaveBeenCalled();
 });
 
 test('rejects a task time without a date', async () => {
