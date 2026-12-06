@@ -216,12 +216,12 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
   )
 
   /**
-   * Returns up to [limit] sessions, newest first, whose newest completed turn came after the turn their name covers,
-   * including sessions without a name.
+   * Returns up to [limit] sessions below the session [before], newest first, whose newest completed turn came after
+   * the turn their name covers, including sessions without a name.
    */
-  suspend fun unnamedSessions(limit: Int): List<SessionSummary> = summaries(
-    "GROUP BY t.session HAVING MAX(t.sequence) > COALESCE(MAX(n.through), 0)",
-    limit.toString(),
+  suspend fun unnamedSessions(before: String?, limit: Int): List<SessionSummary> = summaries(
+    "AND t.session < ? GROUP BY t.session HAVING MAX(t.sequence) > COALESCE(MAX(n.through), 0)",
+    (before?.toLong() ?: Long.MAX_VALUE).toString(), limit.toString(),
   )
 
   /** Names [session] from its prompts up to the completed turn [through], replacing a name that covers no more. */

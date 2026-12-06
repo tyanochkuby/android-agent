@@ -82,9 +82,23 @@ async function newestPrompts(
   return { prompts, through: turns.at(-1)?.id };
 }
 
-// Sessions whose reply had no usable name. Later passes in this app run skip them, so they can't hold back
-// older sessions.
+// Sessions whose reply had no usable name, by ID and completed turns. Later passes in this app run skip them
+// until they gain turns, so they can't hold back older sessions.
 const unnameable = new Set<string>();
+const attempt = (session: SessionSummary) => `${session.id}:${session.turns}`;
+
+// Up to `count` sessions to name, newest first, paging past the ones skipped.
+async function toName(count: number) {
+  const sessions: SessionSummary[] = [];
+  let before: string | null = null;
+  for (;;) {
+    const page = await conversation.unnamedSessions(before, 20);
+    sessions.push(...page.filter(session => !unnameable.has(attempt(session))));
+    if (sessions.length >= count || page.length < 20)
+      return sessions.slice(0, count);
+    before = page[page.length - 1].id;
+  }
+}
 
 // Names up to three sessions with turns their name doesn't cover yet, newest first, through `model`, which
 // reads only their prompts and current names. Saves nothing once `signal` aborts. Resolves how many sessions
@@ -95,12 +109,7 @@ export async function nameSessions(
   signal: AbortSignal,
 ) {
   let named = 0;
-  const candidates = await conversation.unnamedSessions(
-    Math.min(20, sessionsPerPass + unnameable.size),
-  );
-  const sessions = candidates
-    .filter(session => !unnameable.has(session.id))
-    .slice(0, sessionsPerPass);
+  const sessions = await toName(sessionsPerPass);
   for (const session of sessions) {
     const { title, summary } = session;
     const current = title && summary ? { title, summary } : null;
@@ -112,7 +121,7 @@ export async function nameSessions(
     );
     if (signal.aborted) break;
     if (!name) {
-      unnameable.add(session.id);
+      unnameable.add(attempt(session));
       continue;
     }
     await conversation.nameSession(

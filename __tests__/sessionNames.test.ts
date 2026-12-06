@@ -111,7 +111,7 @@ describe('nameSessions', () => {
       await nameSessions(model, budget, new AbortController().signal),
     ).toBe(2);
 
-    expect(NativeTasks.readUnnamedSessions).toHaveBeenCalledWith(3);
+    expect(NativeTasks.readUnnamedSessions).toHaveBeenCalledWith(null, 20);
     const [newest, earlier] = model.mock.calls.map(call => call[1]);
     expect(newest.map(message => message.content).slice(0, -1)).toEqual([
       'Prompt 30',
@@ -168,28 +168,37 @@ describe('nameSessions', () => {
   });
 
   // Sessions without a usable name stay skipped for the rest of the module's life, so these IDs aren't reused.
-  test('skips a session without a usable name, so it never holds back older ones', async () => {
-    saved = [11, 12, 13, 14].map(id => turn(id, String(id)));
+  test('skips sessions without a usable name, so they never hold back older ones', async () => {
+    const ids = Array.from({ length: 21 }, (_, index) => String(121 - index));
+    saved = ids.map(id => turn(Number(id), id));
+    let unnamed = ids.map(id => session(id));
     jest
       .mocked(NativeTasks.readUnnamedSessions)
-      .mockImplementation(async limit =>
+      .mockImplementation(async (before, limit) =>
         JSON.stringify(
-          ['14', '13', '12', '11'].map(id => session(id)).slice(0, limit),
+          unnamed
+            .filter(({ id }) => before === null || Number(id) < Number(before))
+            .slice(0, limit),
         ),
       );
     const model = jest
       .fn<ReturnType<Model>, Parameters<Model>>()
-      .mockResolvedValueOnce('Sure!')
-      .mockResolvedValueOnce('Sure!')
-      .mockResolvedValueOnce(finish(berlin))
-      .mockResolvedValue(finish(berlin));
+      .mockResolvedValue('Sure!');
     const signal = new AbortController().signal;
+    for (let pass = 0; pass < 7; pass++) {
+      expect(await nameSessions(model, budget, signal)).toBe(0);
+    }
+    expect(model).toHaveBeenCalledTimes(21);
 
+    // The 21st session gets a request once the 20 newer ones failed, and a skipped session that gains
+    // a turn is tried again.
+    unnamed = [{ ...session('121'), turns: 3 }, ...unnamed.slice(1)];
+    model.mockClear();
+    model.mockResolvedValue(finish(berlin));
     expect(await nameSessions(model, budget, signal)).toBe(1);
-    expect(await nameSessions(model, budget, signal)).toBe(2);
-    expect(
-      jest.mocked(NativeTasks.saveSessionName).mock.calls.map(([id]) => id),
-    ).toEqual(['12', '12', '11']);
+    expect(jest.mocked(NativeTasks.saveSessionName).mock.calls).toEqual([
+      ['121', berlin.title, berlin.summary, '121'],
+    ]);
   });
 
   test('saves nothing once cancelled', async () => {

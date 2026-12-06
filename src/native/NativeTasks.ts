@@ -16,7 +16,7 @@ export interface Spec extends TurboModule {
     limit: number,
   ): Promise<string>;
   // Sessions whose newest completed turn came after the turn their name covers, newest first, as JSON.
-  readUnnamedSessions(limit: number): Promise<string>;
+  readUnnamedSessions(before: string | null, limit: number): Promise<string>;
   // Names a session from its prompts up to the completed turn `through`.
   saveSessionName(
     session: string,

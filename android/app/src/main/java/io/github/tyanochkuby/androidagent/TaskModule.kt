@@ -137,10 +137,10 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     taskJson.encodeToString(conversation.sessionTurns(session, after, limit.toInt()))
   }
 
-  override fun readUnnamedSessions(limit: Double, promise: Promise) = respond(promise) {
+  override fun readUnnamedSessions(before: String?, limit: Double, promise: Promise) = respond(promise) {
     require(limit in 1.0..20.0 && limit % 1 == 0.0) { "Use a limit from 1 to 20." }
     recoverConversation()
-    taskJson.encodeToString(conversation.unnamedSessions(limit.toInt()))
+    taskJson.encodeToString(conversation.unnamedSessions(before, limit.toInt()))
   }
 
   override fun saveSessionName(session: String, title: String, summary: String, through: String, promise: Promise) =

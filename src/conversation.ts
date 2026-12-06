@@ -84,9 +84,9 @@ export const conversation = {
     return sessions;
   },
   // Sessions whose newest completed turn came after the turn their name covers, newest first.
-  async unnamedSessions(limit: number) {
+  async unnamedSessions(before: string | null, limit: number) {
     const sessions: SessionSummary[] = JSON.parse(
-      await NativeTasks.readUnnamedSessions(limit),
+      await NativeTasks.readUnnamedSessions(before, limit),
     );
     return sessions;
   },
