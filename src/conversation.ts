@@ -82,7 +82,11 @@ export const conversation = {
       !read.complete ||
       requestSize(prefix(checkpoint, read.turns)).tokens > budget.compactAt
     ) {
-      const next = await compact(model, checkpoint, read.turns, budget, signal);
+      // A turn longer than the history budget alone would never be summarized, so read past it.
+      const batch = read.turns.length
+        ? read.turns
+        : (await uncovered(checkpoint, summarizable(budget), budget)).turns;
+      const next = await compact(model, checkpoint, batch, budget, signal);
       if (next) {
         checkpoint = next;
         read = await uncovered(checkpoint, limit, budget);
@@ -137,6 +141,12 @@ function prefix(checkpoint: Checkpoint | null, turns: Completed[]): Message[] {
     ]),
   ];
 }
+
+// The history a summary request can carry: the whole request but the summary request itself.
+const summarizable = (budget: ContextBudget) =>
+  budget.requestTokens -
+  (requestSize([{ role: 'user', content: summaryRequest }]).tokens -
+    requestSize([]).tokens);
 
 // Reads completed turns after the checkpoint, oldest first, while the prefix fits in `limit` tokens.
 async function uncovered(
