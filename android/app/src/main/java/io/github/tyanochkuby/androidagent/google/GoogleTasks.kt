@@ -61,7 +61,10 @@ internal class GoogleTasks(context: Context) {
       val data = consent(checkNotNull(result.pendingIntent)) ?: error("Google sign-in was cancelled.")
       result = authorization.getAuthorizationResultFromIntent(data)
     }
-    val email = checkNotNull(result.toGoogleSignInAccount()?.email) { "Google returned no account. Try again." }
+    // Google Play services leaves the account out of results that come back from the consent screen.
+    val email = result.toGoogleSignInAccount()?.email
+      ?: result.accessToken?.let { withContext(Dispatchers.IO) { email(it) } }
+      ?: error("Google returned no account. Try again.")
     check(preferences.edit().putString(ACCOUNT, email).commit()) { "Could not save the Google sign-in." }
     return email
   }
@@ -142,10 +145,27 @@ internal class GoogleTasks(context: Context) {
     }
   }
 
+  private fun email(token: String): String? {
+    val connection = URL(USER_INFO).openConnection() as HttpURLConnection
+    return try {
+      connection.connectTimeout = 15_000
+      connection.readTimeout = 30_000
+      connection.setRequestProperty("Authorization", "Bearer $token")
+      if (connection.responseCode != 200) return null
+      val body = connection.inputStream.bufferedReader().use { it.readText() }
+      Json.parseToJsonElement(body).jsonObject.text("email")
+    } catch (_: IOException) {
+      error("Could not reach Google. Check the connection and try again.")
+    } finally {
+      connection.disconnect()
+    }
+  }
+
   private class Reply(val status: Int, val body: String)
 
   private companion object {
     const val ENDPOINT = "https://tasksmcp.googleapis.com/mcp/v1self"
+    const val USER_INFO = "https://openidconnect.googleapis.com/v1/userinfo"
     const val ACCOUNT = "account"
     const val NOT_SIGNED_IN = "Sign in with Google in Android Agent's Settings to use Google Tasks."
     val SCOPES = listOf(Scope("https://www.googleapis.com/auth/tasks"), Scope("email"))
