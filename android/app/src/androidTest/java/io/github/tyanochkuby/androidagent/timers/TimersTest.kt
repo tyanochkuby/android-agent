@@ -1,8 +1,12 @@
 package io.github.tyanochkuby.androidagent.timers
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -21,6 +25,7 @@ class TimersTest {
   private val context = instrumentation.targetContext
   private val timers = (context.applicationContext as MainApplication).timers
   private val notifications = context.getSystemService(NotificationManager::class.java)
+  private val alarms = context.getSystemService(AlarmManager::class.java)
 
   @Before
   fun allowNotifications() {
@@ -41,8 +46,7 @@ class TimersTest {
     val timer = timers.start(60, "Tea")
 
     assertEquals(listOf(timer), timers.list())
-    val shown = checkNotNull(shown(timer.id)).notification
-    assertEquals("timers", shown.channelId)
+    val shown = checkNotNull(countdown(timer.id)) { "No countdown." }
     assertEquals("Tea", shown.extras.getString(Notification.EXTRA_TITLE))
     assertTrue(shown.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN))
   }
@@ -51,9 +55,8 @@ class TimersTest {
   fun aTimerRingsWhenItEnds() {
     val timer = timers.start(2, null)
 
-    val ringing = waitFor(15_000) { shown(timer.id)?.notification?.takeIf { it.channelId == "timer_alarms" } }
-    assertNotNull("The timer did not ring.", ringing)
-    assertTrue(ringing!!.flags and Notification.FLAG_INSISTENT != 0)
+    val ringing = checkNotNull(ringing(timer.id)) { "The timer did not ring." }
+    assertTrue(ringing.flags and Notification.FLAG_INSISTENT != 0)
     assertTrue(timers.list().isEmpty())
   }
 
@@ -63,24 +66,44 @@ class TimersTest {
 
     assertEquals(timer, timers.cancel(timer.id))
     assertTrue(timers.list().isEmpty())
-    assertNull(shown(timer.id))
+    assertTrue("The countdown stayed.", gone(timer.id))
     assertNull(timers.cancel(timer.id))
     SystemClock.sleep(4_000)
     assertNull(shown(timer.id))
   }
 
   @Test
-  fun restoringKeepsEachTimerOnce() {
-    val timer = timers.start(60, null)
+  fun aRestoredTimerRingsOnce() {
+    val timer = timers.start(4, null)
+    // A reboot clears the alarm and the countdown.
+    alarms.cancel(ringAlarm(timer.id))
     notifications.cancelAll()
+    assertTrue(gone(timer.id))
 
     timers.restore()
 
     assertEquals(listOf(timer), timers.list())
-    assertNotNull(shown(timer.id))
+    assertNotNull("No countdown.", countdown(timer.id))
+    assertNotNull("The restored timer did not ring.", ringing(timer.id))
+    assertTrue(timers.list().isEmpty())
   }
 
+  // Android posts and cancels notifications asynchronously, so these wait.
+  private fun countdown(id: String) = waitFor(2_000) { shown(id)?.notification?.takeIf { it.channelId == "timers" } }
+
+  private fun ringing(id: String) = waitFor(15_000) { shown(id)?.notification?.takeIf { it.channelId == "timer_alarms" } }
+
+  private fun gone(id: String) = waitFor(2_000) { true.takeIf { shown(id) == null } } == true
+
   private fun shown(id: String) = notifications.activeNotifications.find { it.tag == id }
+
+  // Matches the pending intent Timers arms for this timer.
+  private fun ringAlarm(id: String) = checkNotNull(PendingIntent.getBroadcast(
+    context,
+    0,
+    Intent(Timers.RING, Uri.fromParts("timer", id, null), context, TimerReceiver::class.java),
+    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+  ))
 
   private fun <T> waitFor(milliseconds: Long, read: () -> T?): T? {
     val deadline = SystemClock.elapsedRealtime() + milliseconds

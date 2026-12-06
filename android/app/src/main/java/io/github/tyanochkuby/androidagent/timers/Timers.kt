@@ -38,6 +38,10 @@ internal class Timers(private val context: Context) {
     require(seconds in 1..86_400) { "Use 1 to 86400 seconds." }
     require(label == null || label.isNotBlank() && label.length <= 60) { "Use a label of up to 60 characters." }
     check(notifications.areNotificationsEnabled()) { "Allow notifications for Android Agent so timers can ring." }
+    createChannels()
+    check(notifications.getNotificationChannelCompat(RINGING)!!.importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT) {
+      "Let Android Agent's ${context.getString(R.string.timers_ringing)} notifications make sound so timers can ring."
+    }
     val timer = synchronized(this) {
       val saved = saved()
       check(saved.size < MAX_TIMERS) { "Cancel a timer before starting another one." }
@@ -77,7 +81,8 @@ internal class Timers(private val context: Context) {
   private fun arm(timer: Timer) {
     val alarm = broadcast(RING, timer.id)
     if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) {
-      alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endsAt, alarm)
+      // An alarm clock rings on time in Doze, where allow-while-idle alarms are rate limited.
+      alarms.setAlarmClock(AlarmManager.AlarmClockInfo(timer.endsAt, openApp), alarm)
     } else {
       alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endsAt, alarm)
     }
@@ -130,6 +135,14 @@ internal class Timers(private val context: Context) {
 
   private val alarmSound: Uri get() = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+  // Shown by the system for the next alarm clock.
+  private val openApp: PendingIntent get() = PendingIntent.getActivity(
+    context,
+    0,
+    context.packageManager.getLaunchIntentForPackage(context.packageName),
+    PendingIntent.FLAG_IMMUTABLE,
+  )
 
   // The timer ID in the data URI keeps one pending intent per timer and action.
   private fun broadcast(action: String, id: String) = PendingIntent.getBroadcast(

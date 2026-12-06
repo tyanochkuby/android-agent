@@ -49,21 +49,25 @@ internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.
   }
 
   override suspend fun read(id: String?): Task? = withContext(Dispatchers.IO) {
-    val query = if (id == null) "SELECT snapshot FROM tasks ORDER BY sequence DESC LIMIT 1"
-    else "SELECT snapshot FROM tasks WHERE id = ?"
-    readableDatabase.rawQuery(query, id?.let { arrayOf(it) }).use { cursor ->
+    if (id == null) return@withContext newest(null, 1).firstOrNull()
+    readableDatabase.rawQuery("SELECT snapshot FROM tasks WHERE id = ?", arrayOf(id)).use { cursor ->
       if (cursor.moveToFirst()) decode(cursor.getString(0)) else null
     }
   }
 
   override suspend fun list(before: String?, limit: Int): List<Task> = withContext(Dispatchers.IO) {
+    newest(before, limit)
+  }
+
+  /** Up to [limit] tasks older than [before], newest first. Rows that no longer decode don't count toward [limit]. */
+  private fun newest(before: String?, limit: Int): List<Task> {
     val older = if (before == null) "" else "WHERE sequence < (SELECT sequence FROM tasks WHERE id = ?) "
-    readableDatabase.rawQuery(
-      "SELECT snapshot FROM tasks ${older}ORDER BY sequence DESC LIMIT ?",
-      listOfNotNull(before, limit.toString()).toTypedArray(),
+    return readableDatabase.rawQuery(
+      "SELECT snapshot FROM tasks ${older}ORDER BY sequence DESC",
+      listOfNotNull(before).toTypedArray(),
     ).use { cursor ->
       buildList {
-        while (cursor.moveToNext()) decode(cursor.getString(0))?.let(::add)
+        while (size < limit && cursor.moveToNext()) decode(cursor.getString(0))?.let(::add)
       }
     }
   }
