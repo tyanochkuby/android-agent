@@ -101,6 +101,27 @@ class TimersTest {
     assertTrue(timers.list().isEmpty())
   }
 
+  @Test
+  fun theCancelButtonCancelsOnlyItsTimer() {
+    val tea = timers.start(60, "Tea")
+    val pasta = timers.start(60, "Pasta")
+
+    checkNotNull(countdown(tea.id)) { "No countdown." }.actions.single().actionIntent.send()
+
+    assertTrue("The countdown stayed.", gone(tea.id))
+    assertEquals(listOf(pasta), timers.list())
+    assertNotNull(countdown(pasta.id))
+  }
+
+  @Test
+  fun theDismissButtonSilencesARingingTimer() {
+    val timer = timers.start(5, null)
+
+    checkNotNull(ringing(timer.id)) { "The timer did not ring." }.actions.single().actionIntent.send()
+
+    assertTrue("The alarm stayed.", gone(timer.id))
+  }
+
   // Android posts and cancels notifications asynchronously, so these wait.
   // Timers posts the countdown with notification ID 1 and the ringing alarm with ID 2.
   private fun countdown(id: String) = waitFor(2_000) { shown(id)?.takeIf { it.id == 1 }?.notification }

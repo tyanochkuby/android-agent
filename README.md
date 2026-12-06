@@ -61,7 +61,7 @@ Debug builds only: in **Settings** › **Companion**, enter the pairing code the
 
 ### Try it
 
-1. Try `Set a pasta timer for 2 minutes and 17 seconds`. A **Pasta** countdown notification appears with a **Cancel** button, and `How long is left on my pasta timer?` reads the remaining time back. When it ends, it rings on the alarm volume until you tap **Dismiss** or 5 minutes pass.
+1. Try `Set a pasta timer for 2 minutes and 17 seconds`. A **Pasta** countdown notification appears with a **Cancel** button, and `How long is left on my pasta timer?` reads the remaining time back. When it ends, it rings on the alarm volume until you tap **Dismiss**, open the notification shade or, on Android 8 and later, 5 minutes pass.
 2. For Maps, enable **Android Agent window verification** through **Open accessibility settings** in **Settings** first. Back in the chat, turn on **Use other apps** and send `In Google Maps, open directions to Warsaw Central Station and stop at the route preview`. Keep Maps in the foreground while the agent works, then return to Android Agent for its reply. The UI session expires after one minute.
 
 Each model reply is an ordered list of tool calls, and the results go back to the model for the next step. A prompt gets one foreground UI session. Timers work without screen sharing, from typed and spoken prompts.
