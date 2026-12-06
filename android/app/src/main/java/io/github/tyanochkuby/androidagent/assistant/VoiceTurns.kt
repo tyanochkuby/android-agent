@@ -1,9 +1,5 @@
 package io.github.tyanochkuby.androidagent.assistant
 
-import android.content.Intent
-import android.app.KeyguardManager
-import android.os.PowerManager
-import android.provider.AlarmClock
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -29,9 +25,7 @@ internal object VoiceTurns {
     val result: (String, Boolean) -> Unit,
     val timeout: Runnable,
     val screen: ScreenGrants.Grant?,
-    val service: AssistantService,
     val expiresAt: Long,
-    var timerIssued: Boolean = false,
     var runtime: ReactContext? = null,
   )
   private val pending = mutableMapOf<String, Pending>()
@@ -45,7 +39,7 @@ internal object VoiceTurns {
     val id = UUID.randomUUID().toString()
     val timeout = Runnable { finish(id, TIMEOUT, true) }
     val expiresAt = SystemClock.elapsedRealtime() + ScreenGrants.LIFETIME_MS
-    pending[id] = Pending(onResult, timeout, screen, context, expiresAt)
+    pending[id] = Pending(onResult, timeout, screen, expiresAt)
     main.postDelayed(timeout, ScreenGrants.LIFETIME_MS)
     val data = Arguments.createMap().apply {
       putString("id", id)
@@ -83,22 +77,6 @@ internal object VoiceTurns {
     } catch (_: RuntimeException) {
       finish(id, "Android Agent could not start this voice turn.", true)
     }
-  }
-
-  fun startTimer(id: String, runtime: ReactContext, seconds: Int) {
-    UiThreadUtil.assertOnUiThread()
-    require(seconds in 1..86_400)
-    val turn = checkNotNull(active(id, runtime)) { "The voice request ended." }
-    check(!turn.timerIssued) { "A timer was already requested." }
-    val service = turn.service
-    check(!service.getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
-      service.getSystemService(PowerManager::class.java).isInteractive
-    ) { "Unlock the device before setting a timer." }
-    turn.timerIssued = true
-    service.startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
-      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-      .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
   }
 
   private fun active(id: String, runtime: ReactContext) =

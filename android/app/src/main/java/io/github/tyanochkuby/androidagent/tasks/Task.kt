@@ -23,9 +23,6 @@ sealed interface Target {
 
 @Serializable
 sealed interface Action {
-  @Serializable @SerialName("clock.startTimer")
-  data class StartTimer(val seconds: Int) : Action
-
   @Serializable @SerialName("apps.search")
   data class Search(val query: String) : Action
 
@@ -42,7 +39,7 @@ private fun Action.target() = when (this) {
   else -> null
 }
 
-val Action.requiresForeground get() = this is Action.StartTimer || this is Action.Open
+val Action.requiresForeground get() = this is Action.Open
 
 @Serializable
 data class Step(val id: String, val action: Action, val after: Set<String> = emptySet()) {
@@ -64,11 +61,7 @@ data class TaskRequest(
       require(step.id.matches(taskIdentifier)) { "Invalid step ID." }
       require(step.dependencies.all(byId::containsKey)) { "A dependency refers to an unknown step." }
       val action = step.action
-      when (action) {
-        is Action.StartTimer -> require(action.seconds in 1..86_400) { "Use 1 to 86400 seconds." }
-        is Action.Search -> require(action.query.trim().length in 1..100) { "Invalid app search query." }
-        else -> Unit
-      }
+      if (action is Action.Search) require(action.query.trim().length in 1..100) { "Invalid app search query." }
       val reference = action.target() as? Target.FromSearch
       require(reference == null || byId[reference.stepId]?.action is Action.Search) {
         "An app reference must come from an app search."

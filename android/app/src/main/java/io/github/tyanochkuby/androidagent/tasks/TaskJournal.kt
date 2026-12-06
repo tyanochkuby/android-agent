@@ -6,9 +6,17 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 internal val taskJson = Json { encodeDefaults = true }
+
+// Tasks saved by earlier builds can hold actions this build removed, such as the Clock timer. They read as absent.
+private fun decode(snapshot: String) = try {
+  taskJson.decodeFromString<Task>(snapshot)
+} catch (_: SerializationException) {
+  null
+}
 
 internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 1), TaskStore {
   override fun onCreate(db: SQLiteDatabase) {
@@ -41,21 +49,25 @@ internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.
   }
 
   override suspend fun read(id: String?): Task? = withContext(Dispatchers.IO) {
-    val query = if (id == null) "SELECT snapshot FROM tasks ORDER BY sequence DESC LIMIT 1"
-    else "SELECT snapshot FROM tasks WHERE id = ?"
-    readableDatabase.rawQuery(query, id?.let { arrayOf(it) }).use { cursor ->
-      if (cursor.moveToFirst()) taskJson.decodeFromString<Task>(cursor.getString(0)) else null
+    if (id == null) return@withContext newest(null, 1).firstOrNull()
+    readableDatabase.rawQuery("SELECT snapshot FROM tasks WHERE id = ?", arrayOf(id)).use { cursor ->
+      if (cursor.moveToFirst()) decode(cursor.getString(0)) else null
     }
   }
 
   override suspend fun list(before: String?, limit: Int): List<Task> = withContext(Dispatchers.IO) {
+    newest(before, limit)
+  }
+
+  /** Up to [limit] tasks older than [before], newest first. Rows that no longer decode don't count toward [limit]. */
+  private fun newest(before: String?, limit: Int): List<Task> {
     val older = if (before == null) "" else "WHERE sequence < (SELECT sequence FROM tasks WHERE id = ?) "
-    readableDatabase.rawQuery(
-      "SELECT snapshot FROM tasks ${older}ORDER BY sequence DESC LIMIT ?",
-      listOfNotNull(before, limit.toString()).toTypedArray(),
+    return readableDatabase.rawQuery(
+      "SELECT snapshot FROM tasks ${older}ORDER BY sequence DESC",
+      listOfNotNull(before).toTypedArray(),
     ).use { cursor ->
       buildList {
-        while (cursor.moveToNext()) add(taskJson.decodeFromString<Task>(cursor.getString(0)))
+        while (size < limit && cursor.moveToNext()) decode(cursor.getString(0))?.let(::add)
       }
     }
   }

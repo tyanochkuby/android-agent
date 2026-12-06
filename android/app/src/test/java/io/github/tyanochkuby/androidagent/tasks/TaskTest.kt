@@ -7,7 +7,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class TaskTest {
-  private val timer = Step("timer", Action.StartTimer(60))
+  private val launch = Step("launch", Action.Open(Target.App(AppTarget.CALCULATOR)))
   private val search = Step("find", Action.Search("Maps"))
   private val open = Step("open", Action.Open(Target.FromSearch(search.id)))
 
@@ -28,9 +28,9 @@ class TaskTest {
     assertThrows(IllegalArgumentException::class.java) {
       TaskRequest("task", listOf(open, cyclic)).validate()
     }
-    val incompatible = open.copy(action = Action.Open(Target.FromSearch(timer.id)))
+    val incompatible = open.copy(action = Action.Open(Target.FromSearch(launch.id)))
     assertThrows(IllegalArgumentException::class.java) {
-      TaskRequest("task", listOf(timer, incompatible)).validate()
+      TaskRequest("task", listOf(launch, incompatible)).validate()
     }
   }
 
@@ -46,25 +46,25 @@ class TaskTest {
 
   @Test
   fun `the foreground slot serializes app launches without blocking an independent search`() {
-    val anotherTimer = timer.copy(id = "anotherTimer")
-    val task = Task(TaskRequest("task", listOf(timer, anotherTimer, search)))
-      .transition(timer.id, StepState(Phase.RUNNING))
+    val anotherLaunch = launch.copy(id = "anotherLaunch")
+    val task = Task(TaskRequest("task", listOf(launch, anotherLaunch, search)))
+      .transition(launch.id, StepState(Phase.RUNNING))
     assertEquals(search, task.nextStep())
 
-    val completed = task.transition(timer.id, StepState(Phase.ISSUED))
-    assertEquals(anotherTimer, completed.nextStep())
+    val completed = task.transition(launch.id, StepState(Phase.ISSUED))
+    assertEquals(anotherLaunch, completed.nextStep())
     assertThrows(IllegalStateException::class.java) {
-      completed.transition(timer.id, StepState(Phase.RUNNING))
+      completed.transition(launch.id, StepState(Phase.RUNNING))
     }
   }
 
   @Test
   fun `an unknown outcome stops fail-fast but leaves independent steps under continue policy`() {
-    val dependent = open.copy(after = setOf(timer.id))
-    val request = TaskRequest("task", listOf(timer, search, dependent))
+    val dependent = open.copy(after = setOf(launch.id))
+    val request = TaskRequest("task", listOf(launch, search, dependent))
     val task = Task(request)
-      .transition(timer.id, StepState(Phase.RUNNING))
-      .transition(timer.id, StepState(Phase.UNKNOWN))
+      .transition(launch.id, StepState(Phase.RUNNING))
+      .transition(launch.id, StepState(Phase.UNKNOWN))
     assertNotNull(task.skipReason(search))
 
     val continuing = task.copy(request = request.copy(failurePolicy = FailurePolicy.CONTINUE_INDEPENDENT))

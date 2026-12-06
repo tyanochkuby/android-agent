@@ -1,19 +1,19 @@
 import type { AgentTools } from './agent';
-import { agentTools, inferenceDeadline } from './agentTools';
+import { agentTools, inferenceDeadline, timerTools } from './agentTools';
 import NativeTasks from './native/NativeTasks';
 import { ask, exclusive } from './prompts';
 
 async function refuse(): Promise<never> {
   throw new Error(
-    'Voice prompts are text-only. Open Android Agent to run Android actions.',
+    'This voice prompt cannot use other apps. Open Android Agent to use them.',
   );
 }
 
-// Voice prompts run while another app is in front, so they take no Android actions unless screen
-// sharing is on and Android granted the request its source app.
+// Voice prompts run while another app is in front, so they use no other app unless screen sharing
+// is on and Android granted the request its source app. Timers need no screen.
 const textOnly: AgentTools = {
   inferenceDeadline,
-  startTimer: refuse,
+  ...timerTools,
   openApp: refuse,
   observeUi: refuse,
   captureUi: refuse,
@@ -45,31 +45,14 @@ export async function voiceTurn({
   let text: string;
   try {
     const run = exclusive(() => {
-      const startTimer = async (seconds: number) => ({
-        status: await NativeTasks.startVoiceTimer(id, seconds),
-        detail: 'Sent a timer request to Clock. Check Clock for the countdown.',
-      });
       const voice = {
         deadline,
         acceptReply: async (reply: string) =>
           (await NativeTasks.acceptVoiceReply(id, reply)) === 'true',
       };
       return screen
-        ? ask(
-            transcript.trim(),
-            screen,
-            turn => ({
-              ...agentTools(turn, screen.grant),
-              startTimer,
-            }),
-            voice,
-          )
-        : ask(
-            transcript.trim(),
-            false,
-            () => ({ ...textOnly, startTimer }),
-            voice,
-          );
+        ? ask(transcript.trim(), screen, agentTools(screen.grant), voice)
+        : ask(transcript.trim(), false, textOnly, voice);
     });
     if (run) {
       const { outcome } = await run;

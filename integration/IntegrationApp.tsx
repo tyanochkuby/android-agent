@@ -118,7 +118,7 @@ async function checkFixture(submitWithKeyboard: boolean) {
       JSON.stringify({ session: { id: 'integration-capture' } }),
     );
     try {
-      const capture = await agentTools(null).captureUi();
+      const capture = await agentTools().captureUi();
       if (
         capture?.screenshot.app !== 'com.android.settings' ||
         !capture.snapshot.elements.length
@@ -202,7 +202,7 @@ async function checkPhotos() {
 }
 
 async function checkBackgroundDeadline() {
-  const tools = agentTools(null);
+  const tools = agentTools();
   let opened = false;
   try {
     await runAgent(
@@ -304,7 +304,7 @@ async function checkLandingInSameApp() {
         verifyLabel: 'Sample photos',
       },
     ]),
-    agentTools(null),
+    agentTools(),
     true,
   );
   if (!report.includes('landing_verified') || !report.includes('Park copy')) {
@@ -353,7 +353,7 @@ async function checkLongRun() {
         }
         return JSON.stringify([calls[step++]]);
       },
-      agentTools(null, grant),
+      agentTools(grant),
       { grant },
     );
   } finally {

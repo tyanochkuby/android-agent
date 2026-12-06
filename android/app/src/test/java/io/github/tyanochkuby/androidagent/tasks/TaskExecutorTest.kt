@@ -15,7 +15,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TaskExecutorTest {
-  private val timer = Step("timer", Action.StartTimer(60))
+  private val launch = Step("launch", Action.Open(Target.App(AppTarget.CALCULATOR)))
   private val open = Step("open", Action.Open(Target.App(AppTarget.MAPS)))
   private val observe = Step("observe", Action.Observe(Target.App(AppTarget.MAPS)))
 
@@ -25,39 +25,39 @@ class TaskExecutorTest {
     val actions = FakeActions()
     val executor = TaskExecutor(journal, actions, backgroundScope)
 
-    executor.submit(TaskRequest("task", listOf(timer)))
+    executor.submit(TaskRequest("task", listOf(launch)))
     runCurrent()
 
-    assertEquals(Phase.QUEUED, journal.task?.states?.get(timer.id)?.phase)
+    assertEquals(Phase.QUEUED, journal.task?.states?.get(launch.id)?.phase)
     assertTrue(actions.dispatched.isEmpty())
   }
 
   @Test
-  fun `reopening a journal with an interrupted timer does not replay it`() = runTest {
-    val request = TaskRequest("task", listOf(timer, open.copy(after = setOf(timer.id))))
-    val journal = MemoryJournal(Task(request).transition(timer.id, StepState(Phase.RUNNING)))
+  fun `reopening a journal with an interrupted launch does not replay it`() = runTest {
+    val request = TaskRequest("task", listOf(launch, open.copy(after = setOf(launch.id))))
+    val journal = MemoryJournal(Task(request).transition(launch.id, StepState(Phase.RUNNING)))
     val actions = FakeActions()
     val executor = TaskExecutor(journal, actions, backgroundScope)
 
     val recovered = executor.submit(request)
     runCurrent()
 
-    assertEquals(Phase.UNKNOWN, recovered.states.getValue(timer.id).phase)
-    assertEquals(Phase.UNKNOWN, journal.task?.states?.get(timer.id)?.phase)
+    assertEquals(Phase.UNKNOWN, recovered.states.getValue(launch.id).phase)
+    assertEquals(Phase.UNKNOWN, journal.task?.states?.get(launch.id)?.phase)
     assertEquals(Phase.SKIPPED, journal.task?.states?.get(open.id)?.phase)
     assertTrue(actions.dispatched.isEmpty())
   }
 
   @Test
   fun `listing after a restart pages through recorded calls newest first without dispatching`() = runTest {
-    fun call(id: String, seconds: Int, vararg phases: Phase) =
-      phases.fold(Task(TaskRequest(id, listOf(Step("timer", Action.StartTimer(seconds)))))) { task, phase ->
-        task.transition("timer", StepState(phase))
+    fun call(id: String, app: AppTarget, vararg phases: Phase) =
+      phases.fold(Task(TaskRequest(id, listOf(Step("launch", Action.Open(Target.App(app))))))) { task, phase ->
+        task.transition("launch", StepState(phase))
       }
     val journal = MemoryJournal(
-      call("first", 90, Phase.RUNNING, Phase.ISSUED),
-      call("second", 30, Phase.RUNNING, Phase.FAILED),
-      call("third", 45, Phase.RUNNING),
+      call("first", AppTarget.MAPS, Phase.RUNNING, Phase.ISSUED),
+      call("second", AppTarget.CALCULATOR, Phase.RUNNING, Phase.FAILED),
+      call("third", AppTarget.MAPS, Phase.RUNNING),
     )
     val actions = FakeActions()
     val context = backgroundScope.coroutineContext
@@ -69,8 +69,8 @@ class TaskExecutorTest {
 
     assertEquals(listOf("third", "second"), page.map { it.request.id })
     assertEquals(listOf("first"), rest.map { it.request.id })
-    assertEquals(Phase.UNKNOWN, page.first().states.getValue("timer").phase)
-    assertEquals(call("first", 90, Phase.RUNNING, Phase.ISSUED), rest.single())
+    assertEquals(Phase.UNKNOWN, page.first().states.getValue("launch").phase)
+    assertEquals(call("first", AppTarget.MAPS, Phase.RUNNING, Phase.ISSUED), rest.single())
     assertTrue(restarted.list("first", 2).isEmpty())
     assertTrue(runCatching { restarted.list("missing", 2) }.exceptionOrNull() is IllegalArgumentException)
     runCurrent()
@@ -81,19 +81,19 @@ class TaskExecutorTest {
   fun `a completed request keeps its result and rejects a changed payload after restart`() = runTest {
     val journal = MemoryJournal()
     val originalActions = FakeActions()
-    val request = TaskRequest("task", listOf(timer))
+    val request = TaskRequest("task", listOf(launch))
     TaskExecutor(journal, originalActions, backgroundScope).submit(request)
     runCurrent()
     val saved = checkNotNull(journal.task)
-    assertEquals(Phase.ISSUED, saved.states.getValue(timer.id).phase)
-    assertEquals(listOf(timer.id), originalActions.dispatched)
+    assertEquals(Phase.ISSUED, saved.states.getValue(launch.id).phase)
+    assertEquals(listOf(launch.id), originalActions.dispatched)
 
     val restartedActions = FakeActions()
     val context = backgroundScope.coroutineContext
     val restartScope = CoroutineScope(context + SupervisorJob(context[Job]))
     val restarted = TaskExecutor(journal, restartedActions, restartScope)
     assertEquals(saved, restarted.submit(request))
-    val modified = request.copy(steps = listOf(timer.copy(action = Action.StartTimer(120))))
+    val modified = request.copy(steps = listOf(launch.copy(action = Action.Open(Target.App(AppTarget.MAPS)))))
     val rejection = runCatching { restarted.submit(modified) }.exceptionOrNull()
     assertTrue(rejection is IllegalArgumentException)
     runCurrent()
@@ -108,13 +108,13 @@ class TaskExecutorTest {
     val actions = FakeActions { verification.await() }
     val executor = TaskExecutor(journal, actions, backgroundScope)
 
-    executor.submit(TaskRequest("task", listOf(open, timer)))
+    executor.submit(TaskRequest("task", listOf(open, launch)))
     runCurrent()
     assertEquals(listOf(open.id), actions.dispatched)
 
     val cancelled = executor.cancel("task")
     assertEquals(Phase.RUNNING, cancelled.states.getValue(open.id).phase)
-    assertEquals(Phase.SKIPPED, cancelled.states.getValue(timer.id).phase)
+    assertEquals(Phase.SKIPPED, cancelled.states.getValue(launch.id).phase)
     assertFalse(cancelled.finished)
     val evidence = Result.Window(AppTarget.MAPS, active = true, observedAt = 1)
     verification.complete(StepState(Phase.SUCCEEDED, evidence))
@@ -130,11 +130,11 @@ class TaskExecutorTest {
     val actions = FakeActions { StepState(Phase.FAILED) }
     val executor = TaskExecutor(journal, actions, backgroundScope)
 
-    executor.submit(TaskRequest("task", listOf(observe, timer)))
+    executor.submit(TaskRequest("task", listOf(observe, launch)))
     runCurrent()
 
     assertEquals(Phase.FAILED, journal.task?.states?.get(observe.id)?.phase)
-    assertEquals(Phase.SKIPPED, journal.task?.states?.get(timer.id)?.phase)
+    assertEquals(Phase.SKIPPED, journal.task?.states?.get(launch.id)?.phase)
     assertEquals(listOf(observe.id), actions.dispatched)
   }
 
@@ -147,17 +147,17 @@ class TaskExecutorTest {
     }
     val executor = TaskExecutor(journal, actions, backgroundScope)
 
-    executor.submit(TaskRequest("task", listOf(observe, timer.copy(after = setOf(observe.id)))))
+    executor.submit(TaskRequest("task", listOf(observe, launch.copy(after = setOf(observe.id)))))
     runCurrent()
     actions.foregroundSessionId = 2
     observation.complete(StepState(Phase.SUCCEEDED))
     runCurrent()
-    assertEquals(Phase.PAUSED, journal.task?.states?.get(timer.id)?.phase)
+    assertEquals(Phase.PAUSED, journal.task?.states?.get(launch.id)?.phase)
 
     executor.resume("task")
     runCurrent()
-    assertEquals(Phase.ISSUED, journal.task?.states?.get(timer.id)?.phase)
-    assertEquals(listOf(observe.id, timer.id), actions.dispatched)
+    assertEquals(Phase.ISSUED, journal.task?.states?.get(launch.id)?.phase)
+    assertEquals(listOf(observe.id, launch.id), actions.dispatched)
   }
 
   @Test
@@ -165,7 +165,7 @@ class TaskExecutorTest {
     val evidence = Result.Window(AppTarget.MAPS, active = true, observedAt = 1)
     for (readFirst in listOf(true, false)) {
       val connected = CompletableDeferred<Unit>()
-      val request = TaskRequest("task", listOf(open, timer.copy(after = setOf(open.id))))
+      val request = TaskRequest("task", listOf(open, launch.copy(after = setOf(open.id))))
       val journal = MemoryJournal(Task(request).transition(open.id, StepState(Phase.RUNNING)))
       val actions = FakeActions().apply {
         recoverOutcome = {
@@ -190,7 +190,7 @@ class TaskExecutorTest {
       assertEquals(Phase.UNKNOWN, recovered.states.getValue(open.id).phase)
       assertEquals(evidence, recovered.states.getValue(open.id).result)
       runCurrent()
-      assertEquals(Phase.SKIPPED, journal.task?.states?.get(timer.id)?.phase)
+      assertEquals(Phase.SKIPPED, journal.task?.states?.get(launch.id)?.phase)
       assertTrue(actions.dispatched.isEmpty())
     }
   }

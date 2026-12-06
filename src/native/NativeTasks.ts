@@ -16,7 +16,6 @@ export interface Spec extends TurboModule {
   ): Promise<string>;
   completeTurn(id: string, reply: string): Promise<void>;
   failTurn(id: string, detail: string): Promise<void>;
-  waitForTask(id: string): Promise<string>;
   resume(id: string): Promise<string>;
   cancel(id: string): Promise<string>;
   findApps(name: string): Promise<string>;
@@ -64,7 +63,10 @@ export interface Spec extends TurboModule {
     input: string,
     shareHistory: boolean,
   ): Promise<string>;
-  startVoiceTimer(id: string, seconds: number): Promise<string>;
+  // Each resolves a timer, or a list of them, as JSON.
+  startTimer(seconds: number, label: string | null): Promise<string>;
+  listTimers(): Promise<string>;
+  cancelTimer(id: string): Promise<string>;
   acceptVoiceReply(id: string, reply: string): Promise<string>;
   finishVoiceTurn(id: string, text: string, failed: boolean): Promise<void>;
 }

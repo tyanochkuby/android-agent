@@ -28,7 +28,7 @@ jest.mock('../src/native/NativeTasks', () => ({
     cancel: jest.fn(),
     openAccessibilitySettings: jest.fn(),
     isAppControlOn: jest.fn(async () => true),
-    waitForTask: jest.fn(),
+    startTimer: jest.fn(),
     readConversation: jest.fn(),
     readCompletedTurns: jest.fn(),
     readCheckpoint: jest.fn(),
@@ -220,13 +220,18 @@ test('release builds sign in on the phone and never offer the companion', async 
 test('a paused task requires an explicit continuation', async () => {
   const request: TaskRequest = {
     id: 'restored',
-    steps: [{ id: 'timer', action: { type: 'clock.startTimer', seconds: 60 } }],
+    steps: [
+      {
+        id: 'open',
+        action: { type: 'apps.open', target: { type: 'app', app: 'MAPS' } },
+      },
+    ],
   };
   read.mockResolvedValue(
-    JSON.stringify({ request, states: { timer: { phase: 'PAUSED' } } }),
+    JSON.stringify({ request, states: { open: { phase: 'PAUSED' } } }),
   );
   resume.mockResolvedValue(
-    JSON.stringify({ request, states: { timer: { phase: 'ISSUED' } } }),
+    JSON.stringify({ request, states: { open: { phase: 'SUCCEEDED' } } }),
   );
 
   await render(<App />);
@@ -238,14 +243,19 @@ test('a paused task requires an explicit continuation', async () => {
 test('shows a request error and allows another request', async () => {
   const request: TaskRequest = {
     id: 'restored',
-    steps: [{ id: 'timer', action: { type: 'clock.startTimer', seconds: 60 } }],
+    steps: [
+      {
+        id: 'open',
+        action: { type: 'apps.open', target: { type: 'app', app: 'MAPS' } },
+      },
+    ],
   };
   read.mockResolvedValue(
-    JSON.stringify({ request, states: { timer: { phase: 'PAUSED' } } }),
+    JSON.stringify({ request, states: { open: { phase: 'PAUSED' } } }),
   );
   resume.mockRejectedValueOnce(new Error('Could not resume the task.'));
   resume.mockResolvedValue(
-    JSON.stringify({ request, states: { timer: { phase: 'ISSUED' } } }),
+    JSON.stringify({ request, states: { open: { phase: 'SUCCEEDED' } } }),
   );
 
   await render(<App />);
@@ -836,27 +846,18 @@ test.each([
   expect(model).toHaveBeenCalledTimes(2);
 });
 
-test('records a failed turn and links tasks submitted for it', async () => {
-  const timer = {
-    request: {
-      id: 'timer-task',
-      steps: [
-        { id: 'timer', action: { type: 'clock.startTimer', seconds: 60 } },
-      ],
-    },
-    states: { timer: { phase: 'ISSUED' } },
-  };
-  submit.mockImplementation(async (_, turn) => {
-    turns.find(saved => saved.id === turn)!.taskIds.push('timer-task');
-    return JSON.stringify(timer);
-  });
-  jest.mocked(NativeTasks.waitForTask).mockResolvedValue(JSON.stringify(timer));
-  read.mockImplementation(async id =>
-    id === 'timer-task' ? JSON.stringify(timer) : null,
-  );
+const timer = JSON.stringify({
+  id: 't-abcdef',
+  label: null,
+  seconds: 60,
+  endsAt: Date.now() + 60_000,
+});
+
+test('records a failed turn after starting a timer', async () => {
+  jest.mocked(NativeTasks.startTimer).mockResolvedValue(timer);
   const model = jest
     .fn()
-    .mockResolvedValueOnce('[{"tool":"start_timer","seconds":60}]')
+    .mockResolvedValueOnce('[{"tool":"set_timer","seconds":60}]')
     .mockRejectedValueOnce(new Error('The companion did not reply.'));
 
   await render(<App />);
@@ -867,20 +868,17 @@ test('records a failed turn and links tasks submitted for it', async () => {
     bridge.mockRestore();
   }
 
-  expect(submit).toHaveBeenCalledWith(expect.any(String), '1');
+  expect(NativeTasks.startTimer).toHaveBeenCalledWith(60, null);
+  expect(JSON.stringify(model.mock.calls[1])).toContain('t-abcdef');
   expect(turns[0]).toMatchObject({
     status: 'FAILED',
     detail: 'The companion did not reply.',
-    taskIds: ['timer-task'],
   });
   expect(screen.getAllByText('The companion did not reply.')).toHaveLength(1);
-  expect(screen.getByText('1 min timer · Sent, not confirmed')).toBeTruthy();
 });
 
-test('dispatches a manual timer without a conversation turn', async () => {
-  const timer = JSON.stringify({ states: { timer: { phase: 'ISSUED' } } });
-  submit.mockResolvedValue(timer);
-  jest.mocked(NativeTasks.waitForTask).mockResolvedValue(timer);
+test('starts a manual timer without a conversation turn', async () => {
+  jest.mocked(NativeTasks.startTimer).mockResolvedValue(timer);
   await render(<App />);
   const bridge = await connectCompanion(jest.fn());
   try {
@@ -889,11 +887,9 @@ test('dispatches a manual timer without a conversation turn', async () => {
       screen.getByRole('switch', { name: 'Tool-call mode' }),
     );
     await backToChat();
-    await ask('[{"tool":"start_timer","seconds":60}]');
-    expect(submit).toHaveBeenCalledWith(
-      expect.stringContaining('"seconds":60'),
-      null,
-    );
+    await ask('[{"tool":"set_timer","seconds":60}]');
+    expect(NativeTasks.startTimer).toHaveBeenCalledWith(60, null);
+    expect(screen.getByText(/"id": "t-abcdef"/)).toBeTruthy();
     expect(turns).toHaveLength(0);
   } finally {
     bridge.mockRestore();

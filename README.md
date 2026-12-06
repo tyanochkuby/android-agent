@@ -9,7 +9,7 @@ See [the architecture and Android constraints](docs/architecture.md) for the Kot
 - Node 24 LTS and npm. The tested Node version is pinned in `.nvmrc`.
 - JDK 17 and the Android SDK command-line tools or Android Studio.
 - Android SDK Platform 37.0, Build Tools 37.0.0, NDK 27.1.12297006, CMake 3.22.1, and Platform Tools.
-- An Android 7.0 (API 24) or newer device or emulator with a clock app that handles `ACTION_SET_TIMER`. The app targets API 36.
+- An Android 7.0 (API 24) or newer device or emulator. The app targets API 36.
 
 From the project root, set `JAVA_HOME` and `ANDROID_HOME` for your installation. For example, a macOS setup with the Android Studio SDK uses:
 
@@ -25,7 +25,7 @@ npm ci
 
 With the Homebrew command-line tools on Apple Silicon, the SDK may instead be at `/opt/homebrew/share/android-commandlinetools`. Use `sdkmanager --licenses` if the SDK prompts for license acceptance.
 
-Run Metro with `npm start`. With an emulator booted or a USB-debuggable device connected, check `adb devices` and run `npm run android` in a second terminal. Android Studio’s Device Manager can create an API 36 Google APIs emulator that includes Clock.
+Run Metro with `npm start`. With an emulator booted or a USB-debuggable device connected, check `adb devices` and run `npm run android` in a second terminal. Android Studio’s Device Manager can create an API 36 Google APIs emulator.
 
 If the app loads but Fast Refresh disconnects on the emulator, run `adb reverse tcp:8081 tcp:8081`. In React Native’s developer settings, set **Debug server host & port for device** to `127.0.0.1:8081` and reload the app.
 
@@ -61,10 +61,10 @@ Debug builds only: in **Settings** › **Companion**, enter the pairing code the
 
 ### Try it
 
-1. Try `Set a timer for 2 minutes and 17 seconds` and check the countdown in Clock. The app can only confirm that it sent the intent.
+1. Try `Set a pasta timer for 2 minutes and 17 seconds`. A **Pasta** countdown notification appears with a **Cancel** button, and `How long is left on my pasta timer?` reads the remaining time back. When it ends, it rings on the alarm volume until you tap **Dismiss**, open the notification shade or, on Android 8 and later, 5 minutes pass.
 2. For Maps, enable **Android Agent window verification** through **Open accessibility settings** in **Settings** first. Back in the chat, turn on **Use other apps** and send `In Google Maps, open directions to Warsaw Central Station and stop at the route preview`. Keep Maps in the foreground while the agent works, then return to Android Agent for its reply. The UI session expires after one minute.
 
-Each model reply is an ordered list of tool calls, and the results go back to the model for the next step. A prompt gets at most one timer dispatch, because a failed call can leave the dispatch outcome unknown, and one foreground UI session. Clock works without screen sharing.
+Each model reply is an ordered list of tool calls, and the results go back to the model for the next step. A prompt gets one foreground UI session. Timers work without screen sharing, from typed and spoken prompts.
 
 Screen sharing requires Android 14 or later and is off by default. **Use other apps**, in the chat's message box or in **Settings**, turns it on for every later typed and spoken prompt, with no further question per prompt, until you turn it off. While it is on, the agent can open installed apps, send their visible labels and controls to the connected model, and click or type into a control that matches uniquely on the current screen. Visible labels can contain personal information. Only the latest observation of each app stays in the model context. With the setting off, the screen tools stay advertised and return a setup error.
 
@@ -91,9 +91,9 @@ To build a debug APK that runs without Metro, add `-PbundleJs`. It is signed wit
 
 ## Device smoke test
 
-Use a sideloaded debug build on a stock Pixel 9 with Clock and Google Maps installed and Android Agent signed in with ChatGPT. An API 36 Google APIs emulator with those apps can exercise the same flow.
+Use a sideloaded debug build on a stock Pixel 9 with Google Maps installed and Android Agent signed in with ChatGPT. An API 36 Google APIs emulator with those apps can exercise the same flow.
 
-1. Send `Set a timer for 1 minute`. Open Clock to confirm the countdown and dismiss the test timer. In Android Agent, the step under the reply reads **Sent, not confirmed**. [Android timer intent reference](https://developer.android.com/reference/android/provider/AlarmClock#ACTION_SET_TIMER)
+1. Send `Set a timer for 1 minute`, check the countdown notification, and let it ring. Set another one and ask Android Agent to cancel it; its notification should disappear and it should never ring.
 2. Tap the Accessibility settings note under the composer, enable **Android Agent window verification**, and return to Android Agent. Android may require allowing restricted settings for the sideloaded app before it can enable the service.
 3. Turn on **Use other apps** and send `Open Google Maps`. Once Maps is visible, give the observation a moment to complete, then return to Android Agent. The open step should read **Done** with **Google Maps is open**.
 4. Force-stop and reopen Android Agent. The latest task should still be visible. A step that reads **Sent, not confirmed** or **Done** should retain that status without another launch.

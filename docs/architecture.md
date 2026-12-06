@@ -2,7 +2,7 @@
 
 ## Execution contract
 
-TypeScript owns the caller. Today the React Native UI submits a timer call or a Google Maps batch. A future TypeScript agent loop can submit one call, inspect its result, and decide what to do next. It can also submit a batch when it already knows the dependencies. The same API supports both flows.
+TypeScript owns the caller. Today the React Native UI submits a Google Maps batch. A future TypeScript agent loop can submit one call, inspect its result, and decide what to do next. It can also submit a batch when it already knows the dependencies. The same API supports both flows.
 
 A task has a caller-chosen ID and up to 32 typed calls. The Kotlin boundary validates arguments, dependency cycles, and result references before accepting any work. An app search returns a list of supported installed apps. An `apps.open` or `apps.observe` call may bind that list to its target if it contains exactly one app. Empty and ambiguous searches remain visible to the caller, which can refine the query or pick a specific supported app. `after` provides ordering. A dependency satisfied by `ISSUED` means the request was dispatched. For evidence-dependent decisions, inspect the structured result.
 
@@ -19,11 +19,23 @@ QUEUED or PAUSED → SKIPPED
 
 The executor writes each transition to a private SQLite journal. In particular, `RUNNING` is committed before an adapter can issue a side effect. Submitting an identical request with the same ID returns its saved state. A different request needs a new ID.
 
-Starting a timer uses `AlarmClock.ACTION_SET_TIMER` and can report `ISSUED`. The Clock app owns the countdown and the intent provides no verification callback. Opening a supported app verifies the target package against Android's active Accessibility window where available. The evidence establishes which app had the active window at the recorded time.
+Opening a supported app verifies the target package against Android's active Accessibility window where available. The evidence establishes which app had the active window at the recorded time.
 
-When Android kills the process, the app reconciles interrupted work when the verifier reconnects or the caller next reads or sends a command. An interrupted timer or app launch becomes `UNKNOWN`. An app launch can include window evidence collected within a one-second window while the verifier reconnects. That observation describes the active app at recovery time. Only recorded successful or issued steps satisfy dependencies. Inspect the external outcome before intentionally submitting another action. Unstarted calls and interrupted reads require confirmation to continue. The executor does not replay interrupted side effects.
+When Android kills the process, the app reconciles interrupted work when the verifier reconnects or the caller next reads or sends a command. An interrupted app launch becomes `UNKNOWN`. An app launch can include window evidence collected within a one-second window while the verifier reconnects. That observation describes the active app at recovery time. Only recorded successful or issued steps satisfy dependencies. Inspect the external outcome before intentionally submitting another action. Unstarted calls and interrupted reads require confirmation to continue. The executor does not replay interrupted side effects.
 
 The journal doubles as a device-local record of action calls. Each task keeps its ID, its submitted steps with their exact inputs, and the recorded state of each step. `tasks.list(limit, before)` pages through tasks in submission order, newest first, up to 20 at a time. Pass the last task ID from a page as `before` to read the next one. Listing reconciles interrupted work using the executor’s recovery rules and never dispatches actions. Typed adapters interpret their own steps. To repeat an earlier call, submit its inputs under a new task ID.
+
+## Timers
+
+Android Agent owns its timers instead of asking a Clock app to run them, because a Clock intent gives no way to confirm, list or cancel a timer. `Timers` keeps each timer's ID, optional label, length and wall-clock end in app-private preferences. `set_timer`, `list_timers` and `cancel_timer` read and change that store directly, without the task executor, so every result is the saved state. The model sees the remaining seconds rather than an end time, which would need the device's time zone.
+
+Each timer has an ongoing countdown notification with a **Cancel** action and an `AlarmManager.setAlarmClock` alarm, which rings on time in Doze and shows in the status bar as the next alarm. On Android 13 and later, `USE_EXACT_ALARM` grants it; Android 12 uses the default `SCHEDULE_EXACT_ALARM` grant. If the user revoked it, starting a timer fails, and timers saved earlier are restored with an inexact alarm that can ring late. When the alarm fires, `TimerReceiver` removes the timer and posts a separate notification on the alarm channel that repeats the alarm sound until **Dismiss**, a swipe, opening the notification shade or, on Android 8 and later, 5 minutes. Android stops the repeating sound when the shade opens or another notification alerts; the notification stays until dismissed. Ringing from a foreground service, as Clock apps do, would avoid that. A timer cancelled before its alarm stays silent. Starting a timer fails while notifications are off, or while the **Timer alarms** channel is blocked, silent or set to no sound, since it could not ring.
+
+Reboots, app updates and force stops clear alarms and notifications. Every process start, including the one Android makes for `BOOT_COMPLETED` or `MY_PACKAGE_REPLACED`, arms all saved timers again and reposts their countdowns. A timer that ended meanwhile rings at once. Android Agent doesn't run before the first unlock after a reboot, so a timer due then rings once the phone is unlocked. Timers do not appear in the Clock app.
+
+Task journals from earlier builds can hold Clock timer steps. They read as absent, so a turn's earlier timer step no longer shows under its reply.
+
+Google Play limits `USE_EXACT_ALARM` to apps whose core function is an alarm clock or calendar. A Play build would need `SCHEDULE_EXACT_ALARM` with its runtime grant instead.
 
 ## Conversation
 
@@ -63,7 +75,7 @@ The companion pairing code, the current connection, the history consent and the 
 
 A voice turn is text-only unless screen sharing is on. With it on and another app in front after transcription, the service records a `ScreenGrants` grant for that app without asking, and the turn ends without screen access if that app has changed. The grant covers that one turn only: `VoiceTurns` revokes it when the turn finishes, and it expires with the 180-second turn timeout. Asking from the home screen runs the turn text-only.
 
-A shared voice turn starts by reading the source app. It may then open up to four apps in total, one session at a time. Kotlin launches each app from the Accessibility service with an API 36 background-start option, so Android Agent stays in the background. The latest observation of each app stays in the model context, so the source text survives a switch. The timer and other Activity-bound actions still fail with an error telling the user to open Android Agent.
+A shared voice turn starts by reading the source app. It may then open up to four apps in total, one session at a time. Kotlin launches each app from the Accessibility service with an API 36 background-start option, so Android Agent stays in the background. The latest observation of each app stays in the model context, so the source text survives a switch. Activity-bound actions still fail with an error telling the user to open Android Agent. Timers need no Activity and work in every voice turn, shared or not.
 
 Pending voice turns are held only in memory. If the process dies, the next runtime marks the turn `INTERRUPTED` and nothing replays. The headless task ignores a repeated delivery of the same turn ID.
 
@@ -71,13 +83,13 @@ While a turn runs, a blue working dot replaces the listening dot. A reply that a
 
 ## Permissions and workflows
 
-The current allow-all mode covers the typed timer and supported app operations. Debug builds include an opt-in Accessibility service for foreground app evidence. It reads the active window's package and persists only the supported target, whether it matched, and when. Search queries and timer durations are local task inputs. With screen sharing enabled, an active agent turn can also request visible text and controls from the verified foreground window. Direct ChatGPT connections can send a screenshot with that request.
+The current allow-all mode covers timers and supported app operations. Debug builds include an opt-in Accessibility service for foreground app evidence. It reads the active window's package and persists only the supported target, whether it matched, and when. Search queries are local task inputs. With screen sharing enabled, an active agent turn can also request visible text and controls from the verified foreground window. Direct ChatGPT connections can send a screenshot with that request.
 
 Claude Code dynamic workflows show how JavaScript can branch on results and coordinate callers with a small set of allowed primitives. On Android, a comparable experiment could expose only the typed calls and journal reads, with results checkpointed by call ID so restarting a script does not replay side effects. [Claude dynamic workflows](https://platform.claude.com/cookbook/claude-agent-sdk-08-dynamic-workflows)
 
 Repository-authored TypeScript can use regular control flow around `tasks.submit` and `tasks.read`, or hand a known dependency group to Kotlin. A model-authored workflow would need an isolated runtime with scoped tools, time limits, and a clear lifecycle. The same typed executor API can be the boundary for evaluating that approach later.
 
-The timer and app launches require a resumed Android Agent Activity and an unlocked, interactive screen. For future deferrable work, consider WorkManager. A user-visible foreground service or assistant entry point has separate Android requirements. [Background activity launches](https://developer.android.com/guide/components/activities/secure-bal) · [VoiceInteractionService](https://developer.android.com/reference/android/service/voice/VoiceInteractionService)
+App launches require a resumed Android Agent Activity and an unlocked, interactive screen. For future deferrable work, consider WorkManager. A user-visible foreground service or assistant entry point has separate Android requirements. [Background activity launches](https://developer.android.com/guide/components/activities/secure-bal) · [VoiceInteractionService](https://developer.android.com/reference/android/service/voice/VoiceInteractionService)
 
 ## Foreground UI workflows
 

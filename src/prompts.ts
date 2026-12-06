@@ -111,11 +111,11 @@ async function save(id: string, outcome: Outcome) {
 
 // Saves `message` as a running turn, runs the agent on the saved connection and saves
 // the reply or failure against the turn. Rejects only when the prompt could not be saved; the
-// turn is never retried. `tools` receives the turn ID. Call inside `exclusive`.
+// turn is never retried. Call inside `exclusive`.
 export async function ask(
   message: string,
   screen: Screen,
-  tools: (turn: string) => AgentTools,
+  device: AgentTools,
   voice?: {
     deadline?: number;
     acceptReply: (reply: string) => Promise<boolean>;
@@ -148,7 +148,6 @@ export async function ask(
       throw new Error('Sign in with ChatGPT in Android Agent.');
     }
     const budget = contextBudget(session.contextWindow);
-    const device = tools(id);
     const deadline = createWorkflowDeadline(
       device.inferenceDeadline,
       voice?.deadline,
