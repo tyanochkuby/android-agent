@@ -12,9 +12,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * The sign-in redirect target on 127.0.0.1. Open it before the browser so the callback cannot
- * arrive first, and close it once sign-in ends.
+ * arrive first, and close it once sign-in ends. A valid callback sends the browser on to [returnUrl].
  */
-class Loopback : Closeable {
+class Loopback(private val returnUrl: String) : Closeable {
   private val server = ServerSocket(0, 8, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).apply {
     soTimeout = 500
   }
@@ -49,7 +49,7 @@ class Loopback : Closeable {
     val returned = query?.get("state")?.singleOrNull()
     val matches = returned != null && MessageDigest.isEqual(returned.toByteArray(), state.toByteArray())
     runCatching {
-      if (matches) reply(socket, 200, "You can close this page and return to Android Agent.")
+      if (matches) reply(socket, 200, "<a href=\"$returnUrl\">Return to Android Agent</a>", returnUrl)
       else reply(socket, 400, "This sign-in link is not valid. Return to Android Agent and try again.")
     }
     return if (matches) query else null
@@ -69,8 +69,9 @@ private fun readRequest(socket: Socket): Request {
   return Request(method, target, host)
 }
 
-private fun reply(socket: Socket, status: Int, message: String) {
-  val body = "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">" +
+private fun reply(socket: Socket, status: Int, message: String, redirect: String? = null) {
+  val refresh = redirect?.let { "<meta http-equiv=\"refresh\" content=\"0;url=$it\">" }.orEmpty()
+  val body = "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">$refresh" +
     "<title>Android Agent</title><p style=\"font:18px sans-serif;margin:2em\">$message</p>"
   val bytes = body.toByteArray()
   val head = "HTTP/1.1 $status ${if (status == 200) "OK" else "Bad Request"}\r\n" +

@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.Bundle
 import com.facebook.react.ReactActivity
 import com.facebook.react.defaults.DefaultReactActivityDelegate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ReactActivity() {
   private var resumed = false
@@ -40,10 +42,10 @@ class MainActivity : ReactActivity() {
   private fun updateForegroundSession(hasFocus: Boolean) {
     if (resumed && hasFocus) {
       if (foregroundSession?.activity !== this) {
-        foregroundSession = ForegroundSession(this, ++nextSessionId)
+        foreground.value = ForegroundSession(this, ++nextSessionId)
       }
     } else if (foregroundSession?.activity === this) {
-      foregroundSession = null
+      foreground.value = null
     }
   }
 
@@ -51,8 +53,13 @@ class MainActivity : ReactActivity() {
 
   internal companion object {
     private var nextSessionId = 0L
-    var foregroundSession: ForegroundSession? = null
-      private set
+    private val foreground = MutableStateFlow<ForegroundSession?>(null)
+    val foregroundSession get() = foreground.value
+
+    /** Returns once Android Agent is in front, where Android lets it use the network. */
+    suspend fun awaitForeground() {
+      foreground.first { it != null }
+    }
   }
 
   override fun getMainComponentName() = "AndroidAgent"

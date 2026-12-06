@@ -25,6 +25,8 @@ private const val AUTHORIZE_URL = "$ISSUER/api/accounts/authorize"
 private const val TOKEN_URL = "$ISSUER/api/accounts/oauth/token"
 private const val REVOKE_URL = "$ISSUER/api/accounts/oauth/revoke"
 private const val JWKS_URL = "$ISSUER/.well-known/jwks.json"
+/** Opens Android Agent from the browser once sign-in returns. */
+private const val RETURN_URL = "io.github.tyanochkuby.androidagent://signed-in"
 private const val SIGN_IN_TIMEOUT_MS = 10 * 60_000L
 private const val REFRESH_MARGIN_MS = 60_000L
 
@@ -58,12 +60,16 @@ class ChatGPT(
     if (account.session != null || account.reauthRequired) Status(subject, account.email, account.session != null) else null
   }
 
-  /** Opens the browser with `open`, waits for the loopback callback and connects the account. */
-  suspend fun signIn(open: suspend (String) -> Unit): Connection {
+  /**
+   * Opens the browser with `open`, waits for the loopback callback and connects the account.
+   * [inForeground] returns once Android Agent is in front again, since Android 16 and later cut the
+   * network of an app in the background.
+   */
+  suspend fun signIn(open: suspend (String) -> Unit, inForeground: suspend () -> Unit): Connection {
     if (!signInLock.tryLock()) throw ChatGPTException("sign_in_open", "Sign-in is already open in the browser.")
     try {
       cancelled = false
-      return withTimeout(SIGN_IN_TIMEOUT_MS) { authorize(open) }
+      return withTimeout(SIGN_IN_TIMEOUT_MS) { authorize(open, inForeground) }
     } catch (_: TimeoutCancellationException) {
       throw ChatGPTException("sign_in_timeout", "Sign-in timed out. Try again.")
     } finally {
@@ -132,16 +138,17 @@ class ChatGPT(
     revoke(session.refreshToken, account.clientId!!)
   }
 
-  private suspend fun authorize(open: suspend (String) -> Unit): Connection {
+  private suspend fun authorize(open: suspend (String) -> Unit, inForeground: suspend () -> Unit): Connection {
     val saved = vault.read()
     if (saved.session != null) throw ChatGPTException("signed_in", "You are already signed in with ChatGPT.")
-    Loopback().use { loopback ->
+    Loopback(RETURN_URL).use { loopback ->
       val request = authorization(
         AUTHORIZE_URL, loopback.redirectUri, saved.clientId, saved.hostId,
         saved.email.takeIf { saved.clientId != null }, saved.planUsageDeclined,
       )
       open(request.url)
       val (code, issued) = callbackResult(loopback.await(request.state) { cancelled }, saved.clientId)
+      inForeground()
       // A new sign-in attempt reuses the registration if the exchange fails.
       if (saved.clientId == null) lock.withLock { vault.write(vault.read().copy(clientId = issued)) }
       val exchange = post(
