@@ -602,7 +602,15 @@ export default function App() {
     </View>
   );
 
-  if (view === 'sessions') return <SessionBrowser onBack={showChat} />;
+  if (view === 'sessions')
+    return (
+      <SessionBrowser
+        onBack={showChat}
+        revision={`${namingPasses} ${
+          history.find(turn => turn.status === 'COMPLETED')?.id
+        }`}
+      />
+    );
 
   if (view === 'settings')
     return (
@@ -1319,8 +1327,15 @@ const weekdayInitials = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 
 // Lists every session newest first, a page at a time. Search ranks sessions by title, first prompt and
 // summary, and lists the messages containing every word under their sessions. The calendar shows the
-// sessions of one day. Opening a session shows its turns, and back returns to the list as it was.
-function SessionBrowser({ onBack }: { onBack: () => void }) {
+// sessions of one day. Opening a session shows its turns, and back returns to the list as it was. The
+// list reads again when `revision` changes, such as after a turn completes or idle naming.
+function SessionBrowser({
+  onBack,
+  revision,
+}: {
+  onBack: () => void;
+  revision: string;
+}) {
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [error, setError] = useState('');
   const [shown, setShown] = useState(sessionsPage);
@@ -1333,11 +1348,23 @@ function SessionBrowser({ onBack }: { onBack: () => void }) {
   const terms = query.trim();
 
   useEffect(() => {
-    conversation.allSessions().then(setSessions, () => {
-      setSessions([]);
-      setError('Could not load sessions.');
-    });
-  }, []);
+    let active = true;
+    conversation.allSessions().then(
+      read => {
+        if (!active) return;
+        setSessions(read);
+        setError('');
+      },
+      () => {
+        if (!active) return;
+        setSessions(current => current ?? []);
+        setError('Could not load sessions.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [revision]);
 
   // Message search reads the database, so it waits until typing pauses.
   useEffect(() => {
@@ -1572,14 +1599,18 @@ function SessionTurns({ session }: { session: SessionSummary }) {
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  // The turn the next page starts after; Show more moves it to the last loaded turn.
-  const [after, setAfter] = useState<string | null>(null);
+  // The turn the next page starts after. Show more asks again from the last loaded turn, which also
+  // retries a failed page.
+  const [request, setRequest] = useState<{ after: string | null }>({
+    after: null,
+  });
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setError('');
     conversation
-      .sessionTurns(session.id, after, sessionTurnsPage)
+      .sessionTurns(session.id, request.after, sessionTurnsPage)
       .then(
         page => {
           if (!active) return;
@@ -1592,7 +1623,7 @@ function SessionTurns({ session }: { session: SessionSummary }) {
     return () => {
       active = false;
     };
-  }, [session.id, after]);
+  }, [session.id, request]);
 
   return (
     <ScrollView contentContainerStyle={styles.messages}>
@@ -1631,14 +1662,14 @@ function SessionTurns({ session }: { session: SessionSummary }) {
       ))}
       {loading && !turns.length && <ActivityIndicator color={colors.accent} />}
       {!!error && <Text style={styles.error}>{error}</Text>}
-      {more && (
+      {(more || (!!error && !loading)) && (
         <View style={styles.center}>
           <TextButton
-            label={loading ? 'Loading…' : 'Show more'}
-            accessibilityLabel="Show more"
+            label={loading ? 'Loading…' : error ? 'Try again' : 'Show more'}
+            accessibilityLabel={error ? 'Try again' : 'Show more'}
             disabled={loading}
             busy={loading}
-            onPress={() => setAfter(turns[turns.length - 1].id)}
+            onPress={() => setRequest({ after: turns.at(-1)?.id ?? null })}
           />
         </View>
       )}

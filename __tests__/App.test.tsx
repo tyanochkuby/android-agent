@@ -1152,14 +1152,16 @@ describe('sessions', () => {
     saved = [];
     jest
       .mocked(NativeTasks.readSessions)
-      .mockImplementation(async (before, limit) =>
-        JSON.stringify(
+      .mockImplementation(async (before, limit) => {
+        if (limit < 1 || limit > 20)
+          throw new Error('Read between 1 and 20 sessions.');
+        return JSON.stringify(
           saved
             .filter(({ id }) => before === null || Number(id) < Number(before))
             .sort((a, b) => Number(b.id) - Number(a.id))
             .slice(0, limit),
-        ),
-      );
+        );
+      });
   });
 
   const openSessions = () =>
@@ -1205,7 +1207,7 @@ describe('sessions', () => {
     expect(
       screen.getAllByRole('header', { name: /^(Earlier|Yesterday|Today)/ }),
     ).toHaveLength(3);
-    expect(NativeTasks.readSessions).toHaveBeenLastCalledWith('5', 3);
+    expect(NativeTasks.readSessions).toHaveBeenLastCalledWith('5', 20);
   });
 
   test('lists sessions newest first and pages through earlier ones', async () => {
@@ -1345,6 +1347,28 @@ describe('sessions', () => {
       screen.getByRole('button', { name: 'Back to sessions' }),
     );
     expect(sessionRows()).toHaveLength(1);
+  });
+
+  test('tries a session page again after it failed', async () => {
+    saved = [session('3', at(1, 9, 15), 'Find flats in Berlin', berlin)];
+    jest
+      .mocked(NativeTasks.readSessionTurns)
+      .mockRejectedValueOnce(new Error('Database locked'))
+      .mockResolvedValueOnce(
+        JSON.stringify([
+          { id: '3', prompt: 'Find flats in Berlin', reply: 'Found 3.' },
+        ]),
+      );
+    await render(<App />);
+    await openSessions();
+    await fireEvent.press(
+      screen.getByRole('button', { name: /^Berlin move and dinner ideas\./ }),
+    );
+    expect(screen.getByText('Could not load this session.')).toBeTruthy();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByText('Found 3.')).toBeTruthy();
+    expect(screen.queryByText('Could not load this session.')).toBeNull();
   });
 });
 
