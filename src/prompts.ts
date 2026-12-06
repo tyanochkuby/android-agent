@@ -101,7 +101,7 @@ function historyOwner(session: Session) {
   return `${session.chatgpt ? 'chatgpt' : 'companion'}:${session.id}`;
 }
 
-// Dreams over the saved connection's turns since the last dream. With `live`, it is background work that
+// Dreams over the saved connection's turns since its last dream. With `live`, it is background work that
 // `live` cancels, and the companion runs it only on an already open connection.
 export async function dreamNow(signal: AbortSignal, live = false) {
   const { session, pairingCode } = await settings.read();
@@ -122,8 +122,10 @@ export async function dreamNow(signal: AbortSignal, live = false) {
   return dream(
     model,
     {
+      owner,
       latestId: conversation.latestId,
       turnsAfter: after => conversation.completedSince(after, owner, budget),
+      budget,
     },
     signal,
     today,

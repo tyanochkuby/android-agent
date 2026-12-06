@@ -516,7 +516,7 @@ test('lists memories in Settings and forgets one', async () => {
         { id: 'm-tea001', text: 'Likes genmaicha' },
         { id: 'm-cof001', text: 'Takes coffee black', learned: '2026-12-06' },
       ],
-      dreamt: '3',
+      dreamt: { 'chatgpt:a': '3' },
     }),
   );
   await render(<App />);
@@ -533,7 +533,7 @@ test('lists memories in Settings and forgets one', async () => {
       memories: [
         { id: 'm-cof001', text: 'Takes coffee black', learned: '2026-12-06' },
       ],
-      dreamt: '3',
+      dreamt: { 'chatgpt:a': '3' },
     }),
   );
   expect(screen.queryByText('Likes genmaicha')).toBeNull();
@@ -1115,7 +1115,9 @@ describe('idle compaction', () => {
     // Dreaming started before this turn.
     jest
       .mocked(NativeTasks.readMemories)
-      .mockResolvedValue('{"memories":[],"dreamt":"0"}');
+      .mockResolvedValue(
+        '{"memories":[],"dreamt":{"companion:test-session":"0"}}',
+      );
     await render(<App />);
     const bridge = await connect(1_000);
     try {
@@ -1139,7 +1141,7 @@ describe('idle compaction', () => {
             learned: expect.any(String),
           }),
         ],
-        dreamt: expect.any(String),
+        dreamt: { 'companion:test-session': expect.any(String) },
       });
     } finally {
       bridge.mockRestore();

@@ -1,3 +1,4 @@
+import { contextBudget } from '../src/agent';
 import type { Memory, Model } from '../src/agent';
 import {
   applyDream,
@@ -7,6 +8,7 @@ import {
   idleDreamer,
   parseDream,
 } from '../src/dream';
+import type { DreamSource } from '../src/dream';
 import { maxMemories, memories } from '../src/memories';
 import NativeTasks from '../src/native/NativeTasks';
 
@@ -35,6 +37,12 @@ const turns = [
   { id: '4', prompt: 'I moved to Berlin last week', reply: 'Congratulations!' },
   { id: '5', prompt: 'Set a pasta timer', reply: 'Timer set.' },
 ];
+const owner = 'chatgpt:a';
+const budget = contextBudget(null);
+const source = (
+  latestId: string | null,
+  turnsAfter: DreamSource['turnsAfter'],
+) => ({ owner, latestId: async () => latestId, turnsAfter, budget });
 const finish = (message: object) =>
   JSON.stringify([{ tool: 'finish', message: JSON.stringify(message) }]);
 
@@ -100,6 +108,20 @@ describe('applyDream', () => {
     ]);
   });
 
+  test('skips an update that repeats another memory', () => {
+    expect(
+      applyDream(
+        [asked, learned],
+        {
+          add: [],
+          update: [{ id: 'm-pzn001', text: 'likes GENMAICHA' }],
+          forget: [],
+        },
+        today,
+      ),
+    ).toEqual([asked, learned]);
+  });
+
   test('never changes what the user asked to keep', () => {
     expect(
       applyDream(
@@ -152,15 +174,22 @@ describe('dream', () => {
   };
 
   test('learns from the turns since the last dream and moves past them', async () => {
-    stored = JSON.stringify({ memories: [asked, learned], dreamt: '3' });
+    stored = JSON.stringify({
+      memories: [asked, learned],
+      dreamt: { [owner]: '3', 'companion:b': '9' },
+    });
     const turnsAfter = jest.fn().mockResolvedValue(turns);
-    const source = { latestId: async () => '5', turnsAfter };
     const model = jest
       .fn<ReturnType<Model>, Parameters<Model>>()
       .mockResolvedValue(finish(changes));
 
     await expect(
-      dream(model, source, new AbortController().signal, '2026-12-06'),
+      dream(
+        model,
+        source('5', turnsAfter),
+        new AbortController().signal,
+        '2026-12-06',
+      ),
     ).resolves.toEqual({ added: 1, updated: 1, forgotten: 0 });
 
     expect(turnsAfter).toHaveBeenCalledWith('3');
@@ -171,19 +200,59 @@ describe('dream', () => {
         { id: 'm-pzn001', text: 'Lives in Berlin', learned: '2026-12-06' },
         expect.objectContaining({ text: 'Is vegetarian' }),
       ],
-      dreamt: '5',
+      dreamt: { [owner]: '5', 'companion:b': '9' },
     });
   });
 
+  test("keeps each connection's place, so one connection never skips another's turns", async () => {
+    stored = JSON.stringify({ memories: [], dreamt: { 'companion:b': '9' } });
+    const turnsAfter = jest.fn();
+
+    await dream(
+      jest.fn<ReturnType<Model>, Parameters<Model>>(),
+      source('7', turnsAfter),
+      new AbortController().signal,
+      '2026-12-06',
+    );
+
+    expect(turnsAfter).not.toHaveBeenCalled();
+    expect(JSON.parse(stored!).dreamt).toEqual({
+      'companion:b': '9',
+      [owner]: '7',
+    });
+  });
+
+  test('leaves the oldest turns out when the request would not fit', async () => {
+    stored = JSON.stringify({ memories: [], dreamt: { [owner]: '3' } });
+    const long = {
+      id: '4',
+      prompt: 'x'.repeat(budget.requestTokens * 3),
+      reply: null,
+    };
+    const model = jest
+      .fn<ReturnType<Model>, Parameters<Model>>()
+      .mockResolvedValue(finish({ add: [], update: [], forget: [] }));
+
+    await dream(
+      model,
+      source('5', async () => [long, turns[1]]),
+      new AbortController().signal,
+      '2026-12-06',
+    );
+
+    expect(model.mock.calls[0][1]).toEqual(dreamInput([], [turns[1]]));
+    expect(JSON.parse(stored!).dreamt).toEqual({ [owner]: '5' });
+  });
+
   test('starts after the newest turn instead of reading the whole history', async () => {
-    stored = JSON.stringify({ memories: [asked], dreamt: null });
+    stored = JSON.stringify({ memories: [asked], dreamt: {} });
     const model = jest.fn<ReturnType<Model>, Parameters<Model>>();
     const turnsAfter = jest.fn();
 
     await expect(
       dream(
         model,
-        { latestId: async () => '42', turnsAfter },
+        source('42', turnsAfter),
         new AbortController().signal,
         '2026-12-06',
       ),
@@ -191,17 +260,20 @@ describe('dream', () => {
 
     expect(model).not.toHaveBeenCalled();
     expect(turnsAfter).not.toHaveBeenCalled();
-    expect(await memories.read()).toEqual({ memories: [asked], dreamt: '42' });
+    expect(await memories.read()).toEqual({
+      memories: [asked],
+      dreamt: { [owner]: '42' },
+    });
   });
 
   test('skips the model when nothing is new', async () => {
-    stored = JSON.stringify({ memories: [], dreamt: '3' });
+    stored = JSON.stringify({ memories: [], dreamt: { [owner]: '3' } });
     const model = jest.fn<ReturnType<Model>, Parameters<Model>>();
 
     await expect(
       dream(
         model,
-        { latestId: async () => '3', turnsAfter: async () => [] },
+        source('3', async () => []),
         new AbortController().signal,
         '2026-12-06',
       ),
@@ -210,7 +282,7 @@ describe('dream', () => {
   });
 
   test('keeps everything when the reply is invalid, fails or comes after cancelling', async () => {
-    stored = JSON.stringify({ memories: [asked], dreamt: '3' });
+    stored = JSON.stringify({ memories: [asked], dreamt: { [owner]: '3' } });
     const before = stored;
     const controller = new AbortController();
     const late = jest.fn<ReturnType<Model>, Parameters<Model>>(async () => {
@@ -229,7 +301,7 @@ describe('dream', () => {
       await expect(
         dream(
           model,
-          { latestId: async () => '5', turnsAfter: async () => turns },
+          source('5', async () => turns),
           new AbortController().signal,
           '2026-12-06',
         ),
@@ -238,7 +310,7 @@ describe('dream', () => {
     await expect(
       dream(
         late,
-        { latestId: async () => '5', turnsAfter: async () => turns },
+        source('5', async () => turns),
         controller.signal,
         '2026-12-06',
       ),
@@ -252,7 +324,7 @@ describe('dream cancellation', () => {
   const changes = { add: ['Is vegetarian'], update: [], forget: [] };
 
   test('saves nothing when cancelled while its save waits for another change', async () => {
-    stored = JSON.stringify({ memories: [], dreamt: '3' });
+    stored = JSON.stringify({ memories: [], dreamt: { [owner]: '3' } });
     let release = () => {};
     jest.mocked(NativeTasks.saveMemories).mockImplementationOnce(
       value =>
@@ -269,7 +341,7 @@ describe('dream cancellation', () => {
       jest
         .fn<ReturnType<Model>, Parameters<Model>>()
         .mockResolvedValue(finish(changes)),
-      { latestId: async () => '5', turnsAfter: async () => turns },
+      source('5', async () => turns),
       controller.signal,
       '2026-12-06',
     );
@@ -281,7 +353,7 @@ describe('dream cancellation', () => {
     await slowSave;
     expect(await memories.read()).toEqual({
       memories: [expect.objectContaining({ text: 'Takes coffee black' })],
-      dreamt: '3',
+      dreamt: { [owner]: '3' },
     });
   });
 
@@ -292,7 +364,7 @@ describe('dream cancellation', () => {
     await expect(
       dream(
         jest.fn<ReturnType<Model>, Parameters<Model>>(),
-        { latestId: async () => '42', turnsAfter: jest.fn() },
+        source('42', jest.fn()),
         controller.signal,
         '2026-12-06',
       ),

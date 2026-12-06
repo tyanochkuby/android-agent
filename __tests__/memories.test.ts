@@ -34,7 +34,7 @@ test('refuses a memory when full', async () => {
       id: `m-${String(index).padStart(6, '0')}`,
       text: `Fact ${index}`,
     })),
-    dreamt: null,
+    dreamt: {},
   });
 
   await expect(memories.remember('One more')).rejects.toThrow(
@@ -61,7 +61,7 @@ test('saves a dream on the latest memories', async () => {
   const tea = await memories.remember('Likes genmaicha');
 
   await Promise.all([
-    memories.dream('7', new AbortController().signal, saved => [
+    memories.dream('chatgpt:a', '7', new AbortController().signal, saved => [
       ...saved,
       { id: 'm-veg001', text: 'Is vegetarian', learned: '2026-12-06' },
     ]),
@@ -74,7 +74,7 @@ test('saves a dream on the latest memories', async () => {
       { id: 'm-veg001', text: 'Is vegetarian', learned: '2026-12-06' },
       expect.objectContaining({ text: 'Takes coffee black' }),
     ],
-    dreamt: '7',
+    dreamt: { 'chatgpt:a': '7' },
   });
 });
 
@@ -83,15 +83,19 @@ test("makes a learned fact the user's when they ask for it", async () => {
     memories: [
       { id: 'm-veg001', text: 'Is vegetarian', learned: '2026-12-06' },
     ],
-    dreamt: '3',
+    dreamt: { 'chatgpt:a': '3' },
   });
 
-  await expect(memories.remember('Is vegetarian')).resolves.toEqual({
+  await expect(memories.remember('is vegetarian')).resolves.toEqual({
     id: 'm-veg001',
-    text: 'Is vegetarian',
+    text: 'is vegetarian',
+  });
+  await expect(memories.remember('IS VEGETARIAN')).resolves.toEqual({
+    id: 'm-veg001',
+    text: 'is vegetarian',
   });
   expect(await memories.list()).toEqual([
-    { id: 'm-veg001', text: 'Is vegetarian' },
+    { id: 'm-veg001', text: 'is vegetarian' },
   ]);
 });
 

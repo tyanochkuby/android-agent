@@ -1,6 +1,6 @@
-import { finishMessage, instructions, maxMemoryLength } from './agent';
-import type { Memory, Message, Model } from './agent';
-import { maxMemories, memories, newMemoryId } from './memories';
+import { finishMessage, fits, instructions, maxMemoryLength } from './agent';
+import type { ContextBudget, Memory, Message, Model } from './agent';
+import { maxMemories, memories, newMemoryId, sameText } from './memories';
 
 // A saved turn dreaming reads: the user's prompt and the agent's reply.
 export type DreamTurn = { id: string; prompt: string; reply: string | null };
@@ -64,9 +64,13 @@ export function applyDream(
   const isLearned = (id: string) =>
     saved.some(memory => memory.id === id && memory.learned);
   const forget = new Set(changes.forget.filter(isLearned));
+  const isNew = (id: string, text: string) =>
+    !saved.some(memory => memory.id !== id && sameText(memory.text, text));
   const updates = new Map(
     changes.update
-      .filter(({ id, text }) => isLearned(id) && usable(text))
+      .filter(
+        ({ id, text }) => isLearned(id) && usable(text) && isNew(id, text),
+      )
       .map(({ id, text }) => [id, text.trim()]),
   );
   const next = saved
@@ -76,25 +80,27 @@ export function applyDream(
       return text ? { ...memory, text, learned: today } : memory;
     });
   for (const text of changes.add.filter(usable).map(item => item.trim())) {
-    const known = next.some(
-      memory => memory.text.toLowerCase() === text.toLowerCase(),
-    );
+    const known = next.some(memory => sameText(memory.text, text));
     if (!known && next.length < maxMemories)
       next.push({ id: newMemoryId(), text, learned: today });
   }
   return next;
 }
 
-// Where dreaming reads turns: the newest saved turn's ID, and the turns after an ID.
+// Where dreaming reads turns: the history owner, the newest saved turn's ID, the owner's turns after an
+// ID, and the budget the dream request must fit.
 export type DreamSource = {
+  owner: string;
   latestId: () => Promise<string | null>;
   turnsAfter: (after: string) => Promise<DreamTurn[]>;
+  budget: ContextBudget;
 };
 
-// Reads the turns after the last dream, asks `model` what to remember and saves the changes with the newest
-// turn read. The first dream only marks the newest turn, so dreaming learns from conversations after it
-// starts, not from the whole history. Returns null when nothing was new or `signal` ended the dream, and
-// rejects without saving when the model fails or replies with something else.
+// Reads the owner's turns after its last dream, asks `model` what to remember and saves the changes with the
+// newest turn read. The first dream of an owner only marks the newest turn, so dreaming learns from
+// conversations after it starts, not from the whole history. Past the budget, the oldest turns stay unread.
+// Returns null when nothing was new or `signal` ended the dream, and rejects without saving when the model
+// fails or replies with something else.
 export async function dream(
   model: Model,
   source: DreamSource,
@@ -102,35 +108,38 @@ export async function dream(
   today: string,
 ) {
   const { memories: saved, dreamt } = await memories.read();
-  if (dreamt === null) {
+  const { owner, budget } = source;
+  if (!dreamt[owner]) {
     const latest = (await source.latestId()) ?? '0';
-    await memories.dream(latest, signal, latestMemories => latestMemories);
+    await memories.dream(owner, latest, signal, unchanged => unchanged);
     return null;
   }
-  const turns = await source.turnsAfter(dreamt);
-  if (!turns.length || signal.aborted) return null;
+  let turns = await source.turnsAfter(dreamt[owner]);
+  const newestId = turns.at(-1)?.id;
+  while (
+    turns.length &&
+    !fits(dreamInput(saved, turns), budget.requestTokens, budget)
+  )
+    turns = turns.slice(1);
+  if (!newestId || !turns.length || signal.aborted) return null;
   const changes = parseDream(
     await model(instructions, dreamInput(saved, turns), signal),
   );
   if (!changes) throw new Error('The model did not return memory changes.');
   let counts = { added: 0, updated: 0, forgotten: 0 };
-  const applied = await memories.dream(
-    turns[turns.length - 1].id,
-    signal,
-    latest => {
-      const next = applyDream(latest, changes, today);
-      const ids = new Set(next.map(memory => memory.id));
-      counts = {
-        added: next.filter(memory => !latest.some(old => old.id === memory.id))
-          .length,
-        updated: next.filter(memory =>
-          latest.some(old => old.id === memory.id && old.text !== memory.text),
-        ).length,
-        forgotten: latest.filter(memory => !ids.has(memory.id)).length,
-      };
-      return next;
-    },
-  );
+  const applied = await memories.dream(owner, newestId, signal, latest => {
+    const next = applyDream(latest, changes, today);
+    const ids = new Set(next.map(memory => memory.id));
+    counts = {
+      added: next.filter(memory => !latest.some(old => old.id === memory.id))
+        .length,
+      updated: next.filter(memory =>
+        latest.some(old => old.id === memory.id && old.text !== memory.text),
+      ).length,
+      forgotten: latest.filter(memory => !ids.has(memory.id)).length,
+    };
+    return next;
+  });
   return applied ? counts : null;
 }
 
