@@ -1280,6 +1280,23 @@ describe('sessions', () => {
     expect(await screen.findByText(/No message contains/)).toBeTruthy();
   });
 
+  test('tells when message search failed and searches again', async () => {
+    jest
+      .mocked(NativeTasks.searchTurns)
+      .mockRejectedValueOnce(new Error('Database locked'))
+      .mockResolvedValueOnce('[]');
+    await render(<App />);
+    await openSessions();
+
+    await fireEvent.changeText(screen.getByLabelText('Search sessions'), 'tea');
+    expect(await screen.findByText('Could not search messages.')).toBeTruthy();
+    expect(screen.queryByText(/No message contains/)).toBeNull();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/No message contains/)).toBeTruthy();
+    expect(NativeTasks.searchTurns).toHaveBeenLastCalledWith('tea', 20);
+  });
+
   test('picks a day in the calendar to show its sessions', async () => {
     const earlier = new Date(now.getFullYear(), now.getMonth() - 1, 15, 10);
     saved = [

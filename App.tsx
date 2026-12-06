@@ -340,16 +340,18 @@ export default function App() {
 
   function dreamFromSettings() {
     setDreamStatus('Dreaming…');
-    exclusive(() => dreamNow(new AbortController().signal))?.then(
-      counts =>
-        setDreamStatus(
-          counts
-            ? `Learned ${counts.added}, updated ${counts.updated}, forgot ${counts.forgotten}.`
-            : 'Nothing new to dream about.',
-        ),
-      error =>
-        setDreamStatus(error instanceof Error ? error.message : 'Try again.'),
-    );
+    exclusive(() => dreamNow(new AbortController().signal))
+      ?.then(
+        counts =>
+          setDreamStatus(
+            counts
+              ? `Learned ${counts.added}, updated ${counts.updated}, forgot ${counts.forgotten}.`
+              : 'Nothing new to dream about.',
+          ),
+        error =>
+          setDreamStatus(error instanceof Error ? error.message : 'Try again.'),
+      )
+      .finally(() => setNamingPasses(pass => pass + 1));
   }
 
   function handle(operation: () => Promise<Task | null | void>) {
@@ -1342,6 +1344,8 @@ function SessionBrowser({
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
   const [found, setFound] = useState<Completed[] | null>(null);
+  const [searchFailed, setSearchFailed] = useState(false);
+  const [searchTries, setSearchTries] = useState(0);
   const [picking, setPicking] = useState(false);
   const [day, setDay] = useState<number | null>(null);
   const [openedId, setOpenedId] = useState<string | null>(null);
@@ -1369,13 +1373,14 @@ function SessionBrowser({
   // Message search reads the database, so it waits until typing pauses.
   useEffect(() => {
     setFound(null);
+    setSearchFailed(false);
     if (!terms) return;
     let active = true;
     const timer = setTimeout(
       () =>
         conversation.search(terms, messageResults).then(
           turns => active && setFound(turns),
-          () => active && setFound([]),
+          () => active && setSearchFailed(true),
         ),
       300,
     );
@@ -1383,7 +1388,7 @@ function SessionBrowser({
       active = false;
       clearTimeout(timer);
     };
-  }, [terms, revision]);
+  }, [terms, revision, searchTries]);
 
   useEffect(() => {
     if (openedId === null) return;
@@ -1429,9 +1434,7 @@ function SessionBrowser({
           />
         )}
       </View>
-      {opened && (
-        <SessionTurns key={`${opened.id} ${opened.turns}`} session={opened} />
-      )}
+      {opened && <SessionTurns key={opened.id} session={opened} />}
       {/* Stays mounted while a session is open, so back returns to the same scroll position. */}
       <ScrollView
         style={opened && styles.hidden}
@@ -1508,7 +1511,18 @@ function SessionBrowser({
             <Text accessibilityRole="header" style={styles.cardTitle}>
               Messages
             </Text>
-            {found === null ? (
+            {searchFailed ? (
+              <View style={styles.row}>
+                <Text style={[styles.error, styles.grow]}>
+                  Could not search messages.
+                </Text>
+                <TextButton
+                  label="Try again"
+                  muted
+                  onPress={() => setSearchTries(tries => tries + 1)}
+                />
+              </View>
+            ) : found === null ? (
               <Text style={styles.hint}>Searching messages…</Text>
             ) : !found.length ? (
               <Text style={styles.hint}>
@@ -1601,11 +1615,19 @@ function SessionTurns({ session }: { session: SessionSummary }) {
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  // The turn the next page starts after. Show more asks again from the last loaded turn, which also
-  // retries a failed page.
-  const [request, setRequest] = useState<{ after: string | null }>({
-    after: null,
-  });
+  // The turn the next page starts after, and the session's turn count when asked. Show more asks again
+  // from the last loaded turn, which also retries a failed page.
+  const [request, setRequest] = useState<{
+    after: string | null;
+    total: number;
+  }>({ after: null, total: session.turns });
+  const last = turns.at(-1)?.id ?? null;
+
+  // Reads on from the last loaded turn when a turn completes in the session after its last page.
+  useEffect(() => {
+    if (!loading && !more && !error && session.turns > request.total)
+      setRequest({ after: last, total: session.turns });
+  }, [session.turns, request.total, loading, more, error, last]);
 
   useEffect(() => {
     let active = true;
@@ -1671,7 +1693,7 @@ function SessionTurns({ session }: { session: SessionSummary }) {
             accessibilityLabel={error ? 'Try again' : 'Show more'}
             disabled={loading}
             busy={loading}
-            onPress={() => setRequest({ after: turns.at(-1)?.id ?? null })}
+            onPress={() => setRequest({ after: last, total: session.turns })}
           />
         </View>
       )}
