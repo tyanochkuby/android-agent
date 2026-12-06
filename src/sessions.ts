@@ -1,16 +1,20 @@
-import { localTime } from './agent';
+import { localTime, requestSize } from './agent';
 import type { Message } from './agent';
 import { conversation } from './conversation';
 
 const indexLength = 10;
 const pageTurns = 20;
-const pageCharacters = 8_000;
+// About 4,000 estimated tokens, which fits the part of the smallest request left for the current turn.
+const pageBytes = 12_000;
 const searchResults = 10;
 
 const startTime = (startedAt?: number | null) =>
   startedAt == null ? 'earlier' : localTime(new Date(startedAt));
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+const bytes = (text: string) =>
+  requestSize([{ role: 'user', content: text }]).bytes - requestSize([]).bytes;
 
 // The user message listing the newest sessions before the current one, or none. It changes only
 // when a session starts, so it keeps the cached prompt prefix stable within a session.
@@ -35,8 +39,8 @@ export async function sessionIndex(): Promise<Message[]> {
   ];
 }
 
-// The turns of session `id` after the turn `after` as text, up to 20 turns and about 8,000
-// characters, ending with the `after` value that reads on when more remain.
+// The turns of session `id` after the turn `after` as text, up to 20 turns and about 12,000 bytes,
+// ending with the `after` value that reads on when more remain. A longer first turn is cut short.
 export async function readSession(id: string, after?: string) {
   const page = await conversation.sessionTurns(id, after ?? null, pageTurns);
   if (!page.length) {
@@ -50,9 +54,11 @@ export async function readSession(id: string, after?: string) {
     const text = `${startTime(turn.startedAt)}\nUser: ${turn.prompt}\nAgent: ${
       turn.reply ?? ''
     }`;
-    if (shown.length && length + text.length > pageCharacters) break;
-    shown.push(text);
-    length += text.length;
+    const size = bytes(text);
+    if (shown.length && length + size > pageBytes) break;
+    // Three bytes per UTF-16 unit at most, so this cut always fits.
+    shown.push(size > pageBytes ? `${text.slice(0, pageBytes / 3)}…` : text);
+    length += size;
     last = turn.id;
   }
   const more =

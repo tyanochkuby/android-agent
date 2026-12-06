@@ -1,7 +1,9 @@
 package io.github.tyanochkuby.androidagent.tasks
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConversationTest {
@@ -13,8 +15,10 @@ class ConversationTest {
   }
 
   @Test
-  fun `search terms match literally`() {
-    assertEquals("%Berlin%", containing("Berlin"))
-    assertEquals("%50\\%\\_off\\\\%", containing("50%_off\\"))
+  fun `search matches every term literally, ignoring case in any script`() {
+    assertTrue(mentionsAll(listOf("łódź", "tryb"), "Jadę do ŁÓDŹ", "TRYB nocny"))
+    assertTrue(mentionsAll(listOf("50%_off"), null, "Sale: 50%_OFF"))
+    assertFalse(mentionsAll(listOf("50%_off"), "Sale: 50% off", null))
+    assertFalse(mentionsAll(listOf("berlin", "anna"), "Berlin", null))
   }
 }

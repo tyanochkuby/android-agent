@@ -10,6 +10,7 @@ jest.mock('../src/native/NativeTasks', () => ({
 
 import NativeTasks from '../src/native/NativeTasks';
 import { localTime } from '../src/agent';
+import { requestSize } from '../src/agent';
 import { readSession, searchHistory, sessionIndex } from '../src/sessions';
 
 const at = new Date(2026, 11, 5, 14, 2).getTime();
@@ -90,9 +91,9 @@ test('reads a session in pages of 20 turns', async () => {
   await expect(readSession('7')).rejects.toThrow('No session');
 });
 
-test('caps a page near 8,000 characters', async () => {
+test('caps a page near 12,000 bytes, counting non-Latin text by its UTF-8 size', async () => {
   const saved = Array.from({ length: 5 }, (_, index) =>
-    turn(index + 1, 'x'.repeat(2_000), 'y'.repeat(2_000)),
+    turn(index + 1, '字'.repeat(2_000), 'y'.repeat(2_000)),
   );
   jest
     .mocked(NativeTasks.readSessionTurns)
@@ -102,6 +103,20 @@ test('caps a page near 8,000 characters', async () => {
 
   expect(page.match(/User: /g)).toHaveLength(1);
   expect(page).toMatch(/Read them with "after":"1".$/);
+});
+
+test('cuts a turn longer than a page short', async () => {
+  jest
+    .mocked(NativeTasks.readSessionTurns)
+    .mockResolvedValue(JSON.stringify([turn(1, '字'.repeat(5_000), 'Done.')]));
+
+  const page = await readSession('812');
+
+  expect(page).toContain('…');
+  expect(
+    requestSize([{ role: 'user', content: page }]).bytes -
+      requestSize([]).bytes,
+  ).toBeLessThan(12_200);
 });
 
 test('shows each match with its session, time and text around the first word found', async () => {

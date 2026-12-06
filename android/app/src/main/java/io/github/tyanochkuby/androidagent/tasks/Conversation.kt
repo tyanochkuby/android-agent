@@ -74,9 +74,9 @@ internal fun createConversationSchema(db: SQLiteDatabase) {
 internal fun continuedSession(now: Long, session: Long, startedAt: Long): Long? =
   session.takeIf { now - startedAt < SESSION_GAP_MS }
 
-/** A LIKE pattern matching [term] anywhere, with `\` as the escape character. */
-internal fun containing(term: String) =
-  "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+/** Whether every term appears in one of [texts], ignoring case in any script. SQLite's LIKE folds ASCII only. */
+internal fun mentionsAll(terms: List<String>, vararg texts: String?) =
+  terms.all { term -> texts.any { it?.contains(term, ignoreCase = true) == true } }
 
 /** Links a new task to its running turn within the task insert transaction. */
 internal fun linkTaskToTurn(db: SQLiteDatabase, turn: String, task: String) {
@@ -207,24 +207,27 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
   suspend fun search(query: String, limit: Int): List<Turn> {
     val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
     require(terms.isNotEmpty() && query.length <= 200) { "Invalid search." }
-    val match = terms.joinToString(" AND ") { "(prompt LIKE ? ESCAPE '\\' OR reply LIKE ? ESCAPE '\\')" }
-    val patterns = terms.flatMap { listOf(containing(it), containing(it)) }
-    return completed("$match ORDER BY sequence DESC LIMIT ?", *patterns.toTypedArray(), limit.toString())
+    return completed("1 ORDER BY sequence DESC", limit = limit) { mentionsAll(terms, it.prompt, it.reply) }
   }
 
-  private suspend fun completed(where: String, vararg args: String): List<Turn> = withContext(Dispatchers.IO) {
+  // Reads completed turns matching [where] that [keep] accepts, up to [limit].
+  private suspend fun completed(
+    where: String,
+    vararg args: String,
+    limit: Int = Int.MAX_VALUE,
+    keep: (Turn) -> Boolean = { true },
+  ): List<Turn> = withContext(Dispatchers.IO) {
     database.readableDatabase.rawQuery(
       "SELECT sequence, prompt, reply, started_at, session FROM turns WHERE status = 'COMPLETED' AND $where",
       arrayOf(*args),
     ).use { cursor ->
       buildList {
-        while (cursor.moveToNext()) {
-          add(
-            Turn(
-              cursor.getString(0), cursor.getString(1), cursor.getString(2), TurnStatus.COMPLETED, null, emptyList(),
-              startedAt = cursor.getLongOrNull(3), session = cursor.getString(4),
-            ),
+        while (size < limit && cursor.moveToNext()) {
+          val turn = Turn(
+            cursor.getString(0), cursor.getString(1), cursor.getString(2), TurnStatus.COMPLETED, null, emptyList(),
+            startedAt = cursor.getLongOrNull(3), session = cursor.getString(4),
           )
+          if (keep(turn)) add(turn)
         }
       }
     }
