@@ -12,6 +12,7 @@ import { conversation } from './conversation';
 import type { Outcome } from './conversation';
 import { dream, idleDreamer } from './dream';
 import { idleCompactor } from './idleCompaction';
+import { memories } from './memories';
 import { settings } from './settings';
 import type { Session } from './settings';
 
@@ -102,8 +103,10 @@ function historyOwner(session: Session) {
 }
 
 // Dreams over the saved connection's turns since its last dream. With `live`, it is background work that
-// `live` cancels, and the companion runs it only on an already open connection.
+// `live` cancels, and the companion runs it only on an already open connection. Skips while a reply's
+// save waits for a retry, so the position can't move past that turn.
 export async function dreamNow(signal: AbortSignal, live = false) {
+  if (unsaved) return null;
   const { session, pairingCode } = await settings.read();
   if (!session) throw new Error('Sign in with ChatGPT in Android Agent.');
   const owner = historyOwner(session);
@@ -182,7 +185,7 @@ export async function ask(
     if (!session || !owner) {
       throw new Error('Sign in with ChatGPT in Android Agent.');
     }
-    const budget = contextBudget(session.contextWindow);
+    const budget = contextBudget(session.contextWindow, await memories.list());
     const deadline = createWorkflowDeadline(
       device.inferenceDeadline,
       voice?.deadline,

@@ -703,6 +703,28 @@ test('budgets an unreported context window as the small fallback', () => {
   expect(large.compactAt).toBe(220_800);
 });
 
+test('leaves room in the history budget for the memories each request carries', () => {
+  const saved = Array.from({ length: 50 }, (_, index) => ({
+    id: `m-${String(index).padStart(6, '0')}`,
+    text: '字'.repeat(200),
+  }));
+  const reserved =
+    contextBudget(null).historyTokens -
+    contextBudget(null, saved).historyTokens;
+
+  expect(reserved).toBe(
+    requestSize([
+      {
+        role: 'user',
+        content: `What you remember about the user:\n${saved
+          .map(memory => `- ${memory.id}: ${memory.text}`)
+          .join('\n')}`,
+      },
+    ]).tokens - requestSize([]).tokens,
+  );
+  expect(reserved).toBeGreaterThan(10_000);
+});
+
 test('estimates tokens from UTF-8 bytes, so non-Latin text counts higher', () => {
   const ascii = requestSize([{ role: 'user', content: 'a'.repeat(300) }]);
   const cjk = requestSize([{ role: 'user', content: '字'.repeat(300) }]);

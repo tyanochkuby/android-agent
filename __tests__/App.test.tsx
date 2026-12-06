@@ -9,6 +9,7 @@ import { companion, CompanionConnectionEnded } from '../src/companion';
 import { instructions } from '../src/agent';
 import type { Model } from '../src/agent';
 import { dreamDelayMs } from '../src/dream';
+import { dreamNow } from '../src/prompts';
 import { idleDelayMs } from '../src/idleCompaction';
 import { voiceTurn } from '../src/voice';
 import { settings } from '../src/settings';
@@ -930,6 +931,10 @@ test.each([
   try {
     await ask('First prompt');
     expect(screen.getByText(/Could not save this result/)).toBeTruthy();
+    // Dreaming waits for the retry, so it can't move past the unsaved turn.
+    jest.mocked(NativeTasks.saveMemories).mockClear();
+    await expect(dreamNow(new AbortController().signal)).resolves.toBeNull();
+    expect(NativeTasks.saveMemories).not.toHaveBeenCalled();
     await mounted.unmount();
     // The connection is saved on the device, so the new screen is already connected.
     await render(<App />);

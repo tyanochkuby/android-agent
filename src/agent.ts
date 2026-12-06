@@ -177,15 +177,20 @@ export const fallbackContextTokens = 32_000;
 const payloadBytes = 1_990_000;
 
 // Token budget for a model with `contextTokens` of context, input and output together, or the
-// fallback when that is unknown. Every model call must fit `requestTokens` and `payloadBytes`.
-export function contextBudget(contextTokens: number | null) {
+// fallback when that is unknown, for requests that carry `saved` memories. Every model call must fit
+// `requestTokens` and `payloadBytes`.
+export function contextBudget(
+  contextTokens: number | null,
+  saved: Memory[] = [],
+) {
   const window = contextTokens ?? fallbackContextTokens;
   // Kept free on every call for reasoning and the reply.
   const outputTokens = Math.min(32_000, Math.floor(window / 4));
   const requestTokens = window - outputTokens;
-  // Stored history leaves a quarter of the request for the current turn:
+  // Stored history leaves the memories and a quarter of the request for the current turn:
   // its prompt, screen tools and tool results.
-  const historyTokens = Math.floor((requestTokens * 3) / 4);
+  const historyTokens =
+    Math.floor((requestTokens * 3) / 4) - memoryMessages(saved).tokens;
   return {
     requestTokens,
     historyTokens,
@@ -649,10 +654,22 @@ export function localTime(now: Date) {
   )}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
 }
 
-function memoryNote(saved: Memory[]) {
-  return `What you remember about the user:\n${saved
-    .map(memory => `- ${memory.id}: ${memory.text}`)
-    .join('\n')}`;
+// The message that gives a request its memories, and its estimated size.
+function memoryMessages(saved: Memory[]) {
+  const messages: Message[] = saved.length
+    ? [
+        {
+          role: 'user',
+          content: `What you remember about the user:\n${saved
+            .map(memory => `- ${memory.id}: ${memory.text}`)
+            .join('\n')}`,
+        },
+      ]
+    : [];
+  return {
+    messages,
+    tokens: requestSize(messages).tokens - requestSize([]).tokens,
+  };
 }
 
 export async function runAgent(
@@ -671,9 +688,7 @@ export async function runAgent(
   // The source note follows the prompt, so earlier messages stay a reusable prefix. Memories come first and
   // change only when the user saves or forgets one.
   const input: Message[] = [
-    ...(saved.length
-      ? [{ role: 'user' as const, content: memoryNote(saved) }]
-      : []),
+    ...memoryMessages(saved).messages,
     ...history,
     // The local time goes only with the current prompt. Later requests repeat the prompt without it, which
     // costs the cache one turn but saves a model call to read the time.

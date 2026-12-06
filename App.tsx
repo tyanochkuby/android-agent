@@ -253,10 +253,10 @@ export default function App() {
   const contextWindow = session?.contextWindow ?? null;
   useEffect(() => {
     if (!sessionId || !shareHistory || pending) return;
-    const budget = contextBudget(contextWindow);
     const live = { id: sessionId, contextWindow, chatgpt: direct };
     const compactWhenIdle = () =>
-      compactor.start(signal => {
+      compactor.start(async signal => {
+        const budget = contextBudget(contextWindow, await memories.list());
         const model = connectedModel(
           pairingCode,
           live,
