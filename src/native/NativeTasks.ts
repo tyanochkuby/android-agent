@@ -71,6 +71,15 @@ export interface Spec extends TurboModule {
   googleAccount(): Promise<string | null>;
   googleSignIn(): Promise<string>;
   googleSignOut(): Promise<void>;
+  // The Google apps the user turned on besides Tasks, as a JSON array of IDs such as "calendar".
+  googleApps(): Promise<string>;
+  // Asks Google for the app's access when needed, so it needs Android Agent in front.
+  enableGoogleApp(app: string): Promise<void>;
+  disableGoogleApp(app: string): Promise<void>;
+  // Resolves the named tools' descriptions and input schemas as a JSON array.
+  loadGoogleTools(app: string, names: string[]): Promise<string>;
+  // Takes and resolves JSON.
+  callGoogle(app: string, name: string, args: string): Promise<string>;
   // Each resolves a Google Task, or a list of them, as JSON. date is YYYY-MM-DD and time HH:MM.
   addGoogleTask(
     title: string,

@@ -1,6 +1,6 @@
 import { localTime } from './agent';
 import type { AgentTools, Screenshot } from './agent';
-import { googleTasksTools } from './googleTasks';
+import { googleTools } from './google';
 import NativeTasks from './native/NativeTasks';
 
 let nextDeadline = 0;
@@ -50,7 +50,7 @@ export const agentTools = (grant: string | null = null): AgentTools => ({
   inferenceDeadline,
   ...clock,
   ...timerTools,
-  ...googleTasksTools,
+  ...googleTools,
   findApps: async name => JSON.parse(await NativeTasks.findApps(name)),
   openSettings: page => NativeTasks.openSettingsPage(page, grant),
   openApp: (app, attachOnly = false, url) =>

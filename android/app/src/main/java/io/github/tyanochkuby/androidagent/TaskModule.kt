@@ -2,6 +2,7 @@ package io.github.tyanochkuby.androidagent
 
 import android.app.Activity
 import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -16,16 +17,20 @@ import androidx.activity.result.contract.ActivityResultContracts.StartIntentSend
 import androidx.annotation.RequiresApi
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReadableArray
 import io.github.tyanochkuby.androidagent.assistant.SpeechModel
 import io.github.tyanochkuby.androidagent.assistant.VoiceTurns
 import io.github.tyanochkuby.androidagent.tasks.CapturedScreen
 import io.github.tyanochkuby.androidagent.tasks.ScreenConsent
 import io.github.tyanochkuby.androidagent.chatgpt.ChatGPTException
+import io.github.tyanochkuby.androidagent.google.GoogleApp
 import io.github.tyanochkuby.androidagent.tasks.ScreenGrants
 import io.github.tyanochkuby.androidagent.tasks.UiSession
 import io.github.tyanochkuby.androidagent.tasks.WindowObserver
 import io.github.tyanochkuby.androidagent.tasks.TaskRequest
 import io.github.tyanochkuby.androidagent.tasks.taskJson
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -55,6 +60,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   private val chatgpt = application.chatgpt
   private val screenshots = application.screenshots
   private val timers = application.timers
+  private val google = application.google
   private val googleTasks = application.googleTasks
   private val deadlines = mutableMapOf<String, CompletableDeferred<Unit>>()
 
@@ -309,25 +315,47 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
     taskJson.encodeToString(checkNotNull(timers.cancel(id)) { "No running timer has this ID." })
   }
 
-  override fun googleAccount(promise: Promise) = respond(promise) { googleTasks.account }
+  override fun googleAccount(promise: Promise) = respond(promise) { google.account }
 
-  override fun googleSignIn(promise: Promise) = respond(promise) {
-    googleTasks.signIn { consent ->
-      val activity = checkNotNull(MainActivity.foregroundSession?.activity) { "Open Android Agent first." }
-      suspendCancellableCoroutine { continuation ->
-        lateinit var launcher: ActivityResultLauncher<IntentSenderRequest>
-        launcher = activity.activityResultRegistry.register("google-sign-in", StartIntentSenderForResult()) {
-          launcher.unregister()
-          continuation.resume(it.data.takeIf { _ -> it.resultCode == Activity.RESULT_OK })
-        }
-        launcher.launch(IntentSenderRequest.Builder(consent).build())
-      }
-    }
-  }
+  override fun googleSignIn(promise: Promise) = respond(promise) { google.signIn(::googleConsent) }
 
   override fun googleSignOut(promise: Promise) = respond(promise) {
-    googleTasks.signOut()
+    google.signOut()
     null
+  }
+
+  override fun googleApps(promise: Promise) = respond(promise) { taskJson.encodeToString(google.apps.map { it.id }) }
+
+  override fun enableGoogleApp(app: String, promise: Promise) = respond(promise) {
+    google.enable(GoogleApp.of(app), ::googleConsent)
+    null
+  }
+
+  override fun disableGoogleApp(app: String, promise: Promise) = respond(promise) {
+    google.disable(GoogleApp.of(app))
+    null
+  }
+
+  override fun loadGoogleTools(app: String, names: ReadableArray, promise: Promise) = respond(promise) {
+    val tools = google.tools(GoogleApp.of(app), names.toArrayList().map { it as String })
+    JsonArray(tools).toString()
+  }
+
+  override fun callGoogle(app: String, name: String, arguments: String, promise: Promise) = respond(promise) {
+    google.use(GoogleApp.of(app), name, Json.parseToJsonElement(arguments).jsonObject).toString()
+  }
+
+  // Shows Google's account picker or consent screen over Android Agent and returns its result, or null when dismissed.
+  private suspend fun googleConsent(consent: PendingIntent): Intent? {
+    val activity = checkNotNull(MainActivity.foregroundSession?.activity) { "Open Android Agent first." }
+    return suspendCancellableCoroutine { continuation ->
+      lateinit var launcher: ActivityResultLauncher<IntentSenderRequest>
+      launcher = activity.activityResultRegistry.register("google-sign-in", StartIntentSenderForResult()) {
+        launcher.unregister()
+        continuation.resume(it.data.takeIf { _ -> it.resultCode == Activity.RESULT_OK })
+      }
+      launcher.launch(IntentSenderRequest.Builder(consent).build())
+    }
   }
 
   override fun addGoogleTask(title: String, notes: String?, date: String?, time: String?, promise: Promise) =
