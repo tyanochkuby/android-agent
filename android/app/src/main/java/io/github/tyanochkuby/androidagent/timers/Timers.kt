@@ -63,8 +63,11 @@ internal class Timers(private val context: Context) {
   /** Returns the cancelled timer, or null when no running timer has [id]. */
   fun cancel(id: String): Timer? = remove(id)?.also { notifications.cancel(it.id, COUNTDOWN) }
 
-  /** Arms every saved timer again, since a reboot, an update or a force stop clears alarms. Overdue timers ring now. */
-  fun restore() = list().forEach(::arm)
+  /**
+   * Arms every saved timer again, since a reboot, an update or a force stop clears alarms. Overdue timers ring now
+   * rather than through an alarm, which Android would delay by at least 5 seconds.
+   */
+  fun restore() = list().forEach { if (it.endsAt <= System.currentTimeMillis()) ring(it.id) else arm(it) }
 
   /** Called by the alarm. A timer that was cancelled meanwhile stays silent. */
   fun ring(id: String) {
@@ -93,7 +96,6 @@ internal class Timers(private val context: Context) {
     } else {
       alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endsAt, alarm)
     }
-    if (timer.endsAt <= System.currentTimeMillis()) return
     notify(timer, COUNTDOWN, builder(RUNNING, timer)
       .setOngoing(true)
       .setOnlyAlertOnce(true)

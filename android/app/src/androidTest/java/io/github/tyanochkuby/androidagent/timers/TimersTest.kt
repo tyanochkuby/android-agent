@@ -88,6 +88,19 @@ class TimersTest {
     assertTrue(timers.list().isEmpty())
   }
 
+  @Test
+  fun anOverdueTimerRingsAtOnceOnRestore() {
+    val timer = timers.start(5, null)
+    alarms.cancel(ringAlarm(timer.id))
+    SystemClock.sleep(6_000)
+
+    timers.restore()
+
+    // An alarm would take at least 5 seconds.
+    assertNotNull("The overdue timer did not ring at once.", waitFor(2_000) { shown(timer.id)?.takeIf { it.id == 2 } })
+    assertTrue(timers.list().isEmpty())
+  }
+
   // Android posts and cancels notifications asynchronously, so these wait.
   // Timers posts the countdown with notification ID 1 and the ringing alarm with ID 2.
   private fun countdown(id: String) = waitFor(2_000) { shown(id)?.takeIf { it.id == 1 }?.notification }
