@@ -24,6 +24,7 @@ import { chatgpt } from './src/chatgpt';
 import type { Account, Connection } from './src/chatgpt';
 import { companion, companionAvailable } from './src/companion';
 import { conversation } from './src/conversation';
+import { googleAccount } from './src/googleTasks';
 import type { Outcome, Turn } from './src/conversation';
 import {
   ask,
@@ -626,6 +627,8 @@ export default function App() {
             {feedback}
           </View>
 
+          <GoogleTasksPanel />
+
           {companionAvailable && !connected && (
             <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.sectionTitle}>
@@ -1078,6 +1081,62 @@ function Screen({ children }: { children: React.ReactNode }) {
 
 const ripple = { color: '#FFFFFF22' };
 const primaryRipple = { color: '#19220F33' };
+
+// Signs in to the Google account whose Google Tasks the agent adds to, lists and completes.
+function GoogleTasksPanel() {
+  const [account, setAccount] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    googleAccount.read().then(setAccount, () => {});
+  }, []);
+  function change(action: () => Promise<string | null>) {
+    setBusy(true);
+    setError('');
+    action()
+      .then(setAccount, cause =>
+        setError(cause instanceof Error ? cause.message : 'Try again.'),
+      )
+      .finally(() => setBusy(false));
+  }
+  return (
+    <View style={styles.panel}>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>
+        Google Tasks
+      </Text>
+      <Text style={styles.body}>
+        {account
+          ? `Signed in as ${account}. The agent can add, list and complete your Google Tasks, and a task with a time reminds you.`
+          : 'Sign in with Google so the agent can add, list and complete your Google Tasks, including reminders.'}
+      </Text>
+      {account ? (
+        <TextButton
+          label="Sign out of Google"
+          muted
+          disabled={busy}
+          onPress={() =>
+            change(async () => {
+              await googleAccount.signOut();
+              return null;
+            })
+          }
+        />
+      ) : (
+        <Button
+          label="Sign in with Google"
+          busy={busy}
+          disabled={busy}
+          onPress={() => change(googleAccount.signIn)}
+        />
+      )}
+      {!!error && (
+        <Text accessibilityLiveRegion="polite" style={styles.error}>
+          {error}
+        </Text>
+      )}
+    </View>
+  );
+}
 
 function Button({
   label,

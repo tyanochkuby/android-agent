@@ -1,5 +1,6 @@
 package io.github.tyanochkuby.androidagent
 
+import android.app.Activity
 import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
@@ -9,6 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
 import androidx.annotation.RequiresApi
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -36,6 +40,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +55,7 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
   private val chatgpt = application.chatgpt
   private val screenshots = application.screenshots
   private val timers = application.timers
+  private val googleTasks = application.googleTasks
   private val deadlines = mutableMapOf<String, CompletableDeferred<Unit>>()
 
   override fun waitForInferenceDeadline(id: String, milliseconds: Double, promise: Promise) = respond(promise) {
@@ -300,6 +307,38 @@ class TaskModule(private val context: ReactApplicationContext) : NativeTasksSpec
 
   override fun cancelTimer(id: String, promise: Promise) = respond(promise) {
     taskJson.encodeToString(checkNotNull(timers.cancel(id)) { "No running timer has this ID." })
+  }
+
+  override fun googleAccount(promise: Promise) = respond(promise) { googleTasks.account }
+
+  override fun googleSignIn(promise: Promise) = respond(promise) {
+    googleTasks.signIn { consent ->
+      val activity = checkNotNull(MainActivity.foregroundSession?.activity) { "Open Android Agent first." }
+      suspendCancellableCoroutine { continuation ->
+        lateinit var launcher: ActivityResultLauncher<IntentSenderRequest>
+        launcher = activity.activityResultRegistry.register("google-sign-in", StartIntentSenderForResult()) {
+          launcher.unregister()
+          continuation.resume(it.data.takeIf { _ -> it.resultCode == Activity.RESULT_OK })
+        }
+        launcher.launch(IntentSenderRequest.Builder(consent).build())
+      }
+    }
+  }
+
+  override fun googleSignOut(promise: Promise) = respond(promise) {
+    googleTasks.signOut()
+    null
+  }
+
+  override fun addGoogleTask(title: String, notes: String?, date: String?, time: String?, promise: Promise) =
+    respond(promise) { taskJson.encodeToString(googleTasks.add(title, notes, date, time)) }
+
+  override fun listGoogleTasks(completed: Boolean, promise: Promise) = respond(promise) {
+    taskJson.encodeToString(googleTasks.list(completed))
+  }
+
+  override fun completeGoogleTask(id: String, promise: Promise) = respond(promise) {
+    taskJson.encodeToString(googleTasks.complete(id))
   }
 
   override fun finishVoiceTurn(id: String, text: String, failed: Boolean, promise: Promise) = respond(promise) {
