@@ -43,7 +43,6 @@ data class Account(
 /** Keeps the account in app preferences, encrypted with an AES-GCM key held by Android Keystore. */
 class Vault(context: Context) {
   private val preferences = context.getSharedPreferences("chatgpt", Context.MODE_PRIVATE)
-  private val json = Json { ignoreUnknownKeys = true }
 
   suspend fun read(): Account = withContext(Dispatchers.IO) {
     val saved = preferences.getString(ACCOUNT, null) ?: return@withContext Account()
@@ -52,14 +51,14 @@ class Vault(context: Context) {
       val bytes = base64Url.decode(saved)
       val cipher = Cipher.getInstance(TRANSFORMATION)
       cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, IV_BYTES))
-      json.decodeFromString<Account>(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES).decodeToString())
+      Json.decodeFromString<Account>(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES).decodeToString())
     }.getOrElse { Account() }
   }
 
   suspend fun write(account: Account) = withContext(Dispatchers.IO) {
     val cipher = Cipher.getInstance(TRANSFORMATION)
     cipher.init(Cipher.ENCRYPT_MODE, key())
-    val sealed = cipher.iv + cipher.doFinal(json.encodeToString(account).toByteArray())
+    val sealed = cipher.iv + cipher.doFinal(Json.encodeToString(account).toByteArray())
     check(preferences.edit().putString(ACCOUNT, base64Url.encode(sealed)).commit()) { "Could not save the ChatGPT sign-in." }
   }
 

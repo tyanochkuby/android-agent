@@ -77,9 +77,7 @@ export const conversation = {
     const turns = await readTurns(limit, before);
     return Promise.all(
       turns.map(async ({ taskIds, ...turn }) => {
-        const linked = await Promise.all(
-          taskIds.map(id => tasks.read(id).catch(() => null)),
-        );
+        const linked = await Promise.all(taskIds.map(id => tasks.read(id)));
         return { ...turn, tasks: linked.filter(task => task !== null) };
       }),
     );

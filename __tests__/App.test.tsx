@@ -96,8 +96,8 @@ type StoredTurn = {
   detail: string | null;
   taskIds: string[];
   owner?: string | null;
-  session?: string;
-  startedAt?: number;
+  session: string;
+  startedAt: number;
 };
 let turns: StoredTurn[];
 
@@ -128,6 +128,7 @@ beforeEach(() => {
   resume.mockReset();
   read.mockResolvedValue(null);
   turns = [];
+  jest.mocked(NativeTasks.readSessions).mockResolvedValue('[]');
   jest
     .mocked(NativeTasks.readConversation)
     .mockImplementation(async (before, limit) => {
@@ -157,6 +158,8 @@ beforeEach(() => {
         throw new Error('Finish the current prompt first.');
       }
       const id = String(turns.length + 1);
+      const now = Date.now();
+      const latest = turns.at(-1);
       turns.push({
         id,
         prompt,
@@ -165,7 +168,10 @@ beforeEach(() => {
         status: 'RUNNING',
         detail: null,
         taskIds: [],
-        startedAt: Date.now(),
+        startedAt: now,
+        // Native starts a new session 30 minutes after the previous turn started.
+        session:
+          latest && now - latest.startedAt < 30 * 60_000 ? latest.session : id,
       });
       return id;
     });
@@ -712,6 +718,8 @@ describe('ChatGPT conversation', () => {
         status: 'COMPLETED',
         detail: null,
         taskIds: [],
+        session: '1',
+        startedAt: Date.now(),
       },
     ];
     await render(<App />);
@@ -821,6 +829,8 @@ describe('ChatGPT conversation', () => {
         status: 'COMPLETED',
         detail: null,
         taskIds: [],
+        session: '1',
+        startedAt: Date.now(),
       },
     ];
     await render(<App />);
@@ -899,6 +909,8 @@ test('saves the prompt before inference and sends completed turns with a follow-
       status: 'INTERRUPTED',
       detail: null,
       taskIds: [],
+      session: '1',
+      startedAt: Date.now(),
     },
   ];
   const statusDuringInference: string[] = [];
@@ -1113,6 +1125,8 @@ test('pages through earlier turns', async () => {
     status: 'COMPLETED',
     detail: null,
     taskIds: [],
+    session: '1',
+    startedAt: Date.now(),
   }));
 
   await render(<App />);
