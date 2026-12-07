@@ -1,7 +1,6 @@
 package io.github.tyanochkuby.androidagent.tasks
 
 import android.content.ContentValues
-import android.database.Cursor
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -29,8 +28,8 @@ data class Turn(
   val detail: String?,
   val taskIds: List<String>,
   val owner: String? = null,
-  val startedAt: Long? = null,
-  val session: String? = null,
+  val startedAt: Long,
+  val session: String,
   /** Where a search found its first term in [prompt] and [reply], when it did. */
   val promptMatch: Int? = null,
   val replyMatch: Int? = null,
@@ -43,8 +42,8 @@ data class Turn(
 @Serializable
 data class SessionSummary(
   val id: String,
-  val startedAt: Long?,
-  val endedAt: Long?,
+  val startedAt: Long,
+  val endedAt: Long,
   val turns: Int,
   val prompt: String,
   val title: String? = null,
@@ -55,36 +54,20 @@ data class SessionSummary(
 @Serializable
 data class Checkpoint(val summary: String, val covers: String)
 
-/** Creates the conversation tables in the task database and copies rows from the earlier `conversation` table, which stays for rollback. */
+/** Creates the conversation tables in the task database. */
 internal fun createConversationSchema(db: SQLiteDatabase) {
   db.execSQL(
-    "CREATE TABLE IF NOT EXISTS turns (sequence INTEGER PRIMARY KEY, prompt TEXT NOT NULL, reply TEXT, " +
-      "status TEXT NOT NULL, detail TEXT, legacy_sequence INTEGER UNIQUE)",
+    "CREATE TABLE turns (sequence INTEGER PRIMARY KEY, prompt TEXT NOT NULL, reply TEXT, status TEXT NOT NULL, " +
+      "detail TEXT, owner TEXT, started_at INTEGER NOT NULL, session INTEGER)",
   )
-  val columns = db.rawQuery("PRAGMA table_info(turns)", null).use { cursor ->
-    buildSet { while (cursor.moveToNext()) add(cursor.getString(1)) }
-  }
-  if ("owner" !in columns) db.execSQL("ALTER TABLE turns ADD COLUMN owner TEXT")
-  if ("started_at" !in columns) db.execSQL("ALTER TABLE turns ADD COLUMN started_at INTEGER")
-  if ("session" !in columns) db.execSQL("ALTER TABLE turns ADD COLUMN session INTEGER")
-  db.execSQL("CREATE INDEX IF NOT EXISTS turns_session ON turns (session)")
-  db.execSQL("CREATE TABLE IF NOT EXISTS turn_tasks (turn INTEGER NOT NULL, task TEXT NOT NULL, PRIMARY KEY (turn, task))")
-  db.execSQL("CREATE TABLE IF NOT EXISTS turn_starts (attempt TEXT PRIMARY KEY, turn INTEGER NOT NULL)")
-  db.execSQL("CREATE TABLE IF NOT EXISTS checkpoints (sequence INTEGER PRIMARY KEY, summary TEXT NOT NULL, covers INTEGER NOT NULL)")
+  db.execSQL("CREATE INDEX turns_session ON turns (session)")
+  db.execSQL("CREATE TABLE turn_tasks (turn INTEGER NOT NULL, task TEXT NOT NULL, PRIMARY KEY (turn, task))")
+  db.execSQL("CREATE TABLE turn_starts (attempt TEXT PRIMARY KEY, turn INTEGER NOT NULL)")
+  db.execSQL("CREATE TABLE checkpoints (sequence INTEGER PRIMARY KEY, summary TEXT NOT NULL, covers INTEGER NOT NULL)")
   db.execSQL(
-    "CREATE TABLE IF NOT EXISTS session_names (session INTEGER PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, " +
+    "CREATE TABLE session_names (session INTEGER PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, " +
       "through INTEGER NOT NULL)",
   )
-  if (DatabaseUtils.queryNumEntries(db, "sqlite_master", "type = 'table' AND name = 'conversation'") > 0L) {
-    db.execSQL(
-      "INSERT INTO turns (prompt, reply, status, detail, legacy_sequence) " +
-        "SELECT prompt, reply, CASE WHEN reply IS NULL THEN 'INTERRUPTED' ELSE 'COMPLETED' END, " +
-        "CASE WHEN reply IS NULL THEN 'Imported without a saved reply.' END, sequence FROM conversation " +
-        "WHERE sequence NOT IN (SELECT legacy_sequence FROM turns WHERE legacy_sequence IS NOT NULL) ORDER BY sequence",
-    )
-  }
-  // Turns saved before sessions have no start time, so they form one session that ends before the next prompt.
-  db.execSQL("UPDATE turns SET session = (SELECT MIN(sequence) FROM turns WHERE session IS NULL) WHERE session IS NULL")
 }
 
 /**
@@ -120,7 +103,6 @@ internal fun linkTaskToTurn(db: SQLiteDatabase, turn: String, task: String) {
   db.insertOrThrow("turn_tasks", null, values)
 }
 
-
 /**
  * Device-local prompts, replies and turn status. Actions stay in the task journal; a turn only records the IDs of
  * tasks submitted while it ran. Turns group into sessions, each a contiguous run of turns identified by its first turn's
@@ -138,7 +120,7 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
     check(DatabaseUtils.queryNumEntries(db, "turns", "status = 'RUNNING'") == 0L) { "Finish the current prompt first." }
     val now = clock()
     val session = db.rawQuery("SELECT session, started_at FROM turns ORDER BY sequence DESC LIMIT 1", null).use {
-      if (it.moveToFirst() && !it.isNull(0) && !it.isNull(1)) continuedSession(now, it.getLong(0), it.getLong(1)) else null
+      if (it.moveToFirst()) continuedSession(now, it.getLong(0), it.getLong(1)) else null
     }
     val values = ContentValues().apply {
       put("prompt", prompt)
@@ -189,7 +171,7 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
             Turn(
               cursor.getString(0), cursor.getString(1), cursor.getString(2),
               TurnStatus.valueOf(cursor.getString(3)), cursor.getString(4), emptyList(), cursor.getString(5),
-              cursor.getLongOrNull(6), cursor.getString(7),
+              cursor.getLong(6), cursor.getString(7),
             ),
           )
         }
@@ -247,7 +229,7 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
   // Sessions with completed turns and their names, grouped by [grouping] and its arguments, then a LIMIT argument.
   private suspend fun summaries(grouping: String, vararg args: String): List<SessionSummary> = withContext(Dispatchers.IO) {
     database.readableDatabase.rawQuery(
-      "SELECT t.session, COALESCE((SELECT started_at FROM turns s WHERE s.sequence = t.session), MIN(t.started_at)), MAX(t.started_at), COUNT(*), (SELECT substr(prompt, 1, 200) FROM turns f " +
+      "SELECT t.session, (SELECT started_at FROM turns s WHERE s.sequence = t.session), MAX(t.started_at), COUNT(*), (SELECT substr(prompt, 1, 200) FROM turns f " +
         "WHERE f.session = t.session AND f.status = 'COMPLETED' ORDER BY sequence LIMIT 1), MAX(n.title), MAX(n.summary) " +
         "FROM turns t LEFT JOIN session_names n ON n.session = t.session WHERE t.status = 'COMPLETED' $grouping " +
         "ORDER BY t.session DESC LIMIT ?",
@@ -257,7 +239,7 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
         while (cursor.moveToNext()) {
           add(
             SessionSummary(
-              cursor.getString(0), cursor.getLongOrNull(1), cursor.getLongOrNull(2), cursor.getInt(3), cursor.getString(4),
+              cursor.getString(0), cursor.getLong(1), cursor.getLong(2), cursor.getInt(3), cursor.getString(4),
               cursor.getString(5), cursor.getString(6),
             ),
           )
@@ -293,7 +275,7 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
         while (size < limit && cursor.moveToNext()) {
           val turn = Turn(
             cursor.getString(0), cursor.getString(1), cursor.getString(2), TurnStatus.COMPLETED, null, emptyList(),
-            startedAt = cursor.getLongOrNull(3), session = cursor.getString(4),
+            startedAt = cursor.getLong(3), session = cursor.getString(4),
           )
           if (keep(turn)) add(turn)
         }
@@ -334,8 +316,6 @@ internal class Conversation(private val database: SQLiteOpenHelper, private val 
       DatabaseUtils.queryNumEntries(db, "turns", "sequence = ? AND status = ? AND $column = ?", arrayOf(id, status.name, text)) == 1L,
     ) { "This prompt is no longer running." }
   }
-
-  private fun Cursor.getLongOrNull(column: Int) = if (isNull(column)) null else getLong(column)
 
   private suspend fun <T> write(block: (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) {
     val db = database.writableDatabase

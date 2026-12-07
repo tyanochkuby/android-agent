@@ -61,13 +61,8 @@ export function dayLabel(time: number, now = Date.now()) {
   return date.getFullYear() === today.getFullYear() ? day.slice(0, -5) : day;
 }
 
-// When a session started, such as "Today 14:02" or "Thu 5 Dec 14:02", or "Earlier" for sessions
-// saved before turns had start times.
-export function sessionTime(
-  startedAt: number | null | undefined,
-  now?: number,
-) {
-  if (startedAt == null) return 'Earlier';
+// When a session started, such as "Today 14:02" or "Thu 5 Dec 14:02".
+export function sessionTime(startedAt: number, now?: number) {
   const date = new Date(startedAt);
   return `${dayLabel(startedAt, now)} ${pad(date.getHours())}:${pad(
     date.getMinutes(),
@@ -76,7 +71,7 @@ export function sessionTime(
 
 // The chat divider above a session's first turn: when it started and, once named, its title.
 export const dividerLabel = (
-  startedAt: number | null | undefined,
+  startedAt: number,
   title?: string | null,
   now?: number,
 ) =>
@@ -85,8 +80,7 @@ export const dividerLabel = (
     : sessionTime(startedAt, now);
 
 // Whether `turn` is the first of its session, where the chat shows a divider.
-export const startsSession = (turn: Turn) =>
-  turn.session != null && turn.session === turn.id;
+export const startsSession = (turn: Turn) => turn.session === turn.id;
 
 // How the session browser names a session: its title, or else its first prompt.
 export const sessionName = ({ title, prompt }: SessionSummary) =>
@@ -98,15 +92,12 @@ export const counted = (count: number, noun: string) =>
 
 // Sessions that started on the local day `day`, as dayKey gives it.
 export const sessionsOn = (sessions: SessionSummary[], day: string) =>
-  sessions.filter(
-    ({ startedAt }) => startedAt != null && dayKey(startedAt) === day,
-  );
+  sessions.filter(({ startedAt }) => dayKey(startedAt) === day);
 
 // How many sessions started on each local day, by dayKey.
 export function sessionsPerDay(sessions: SessionSummary[]) {
   const days = new Map<string, number>();
   for (const { startedAt } of sessions) {
-    if (startedAt == null) continue;
     const day = dayKey(startedAt);
     days.set(day, (days.get(day) ?? 0) + 1);
   }
@@ -177,13 +168,10 @@ function scoreSession(session: SessionSummary, query: string) {
 }
 
 // Turns grouped by session in order of their first appearance, each group keeping its turns' order.
-export function groupBySession<T extends { session?: string | null }>(
-  turns: T[],
-) {
+export function groupBySession<T extends { session: string }>(turns: T[]) {
   const groups = new Map<string, T[]>();
   for (const turn of turns) {
-    const session = turn.session ?? '';
-    groups.set(session, [...(groups.get(session) ?? []), turn]);
+    groups.set(turn.session, [...(groups.get(turn.session) ?? []), turn]);
   }
   return [...groups].map(([session, grouped]) => ({ session, turns: grouped }));
 }

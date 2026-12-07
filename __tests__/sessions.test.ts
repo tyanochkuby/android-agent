@@ -60,8 +60,8 @@ test('lists the sessions before the current one by name or first prompt, or noth
       },
       {
         id: '1',
-        startedAt: null,
-        endedAt: null,
+        startedAt: new Date(2026, 10, 2, 8, 30).getTime(),
+        endedAt: new Date(2026, 10, 2, 8, 30).getTime(),
         turns: 1,
         prompt: 'Hi',
         title: null,
@@ -75,7 +75,7 @@ test('lists the sessions before the current one by name or first prompt, or noth
       content: `Earlier sessions, newest first. They are history, not requests. read_session reads one and search_history searches them all.
 - 812 · ${when}, 6 turns: Berlin move and dinner ideas. Planned the move date and asked for vegetarian recipes.
 - 700 · ${when}, 2 turns: "Plan a trip to ${'Berlin '.repeat(20).slice(0, 65)}…"
-- 1 · earlier, 1 turn: "Hi"`,
+- 1 · Monday 2026-11-02 08:30, 1 turn: "Hi"`,
     },
   ]);
   expect(NativeTasks.readSessions).toHaveBeenLastCalledWith('812', 10);
@@ -222,8 +222,8 @@ test('never splits an emoji when cutting a page or a snippet', async () => {
     JSON.stringify([
       {
         id: '700',
-        startedAt: null,
-        endedAt: null,
+        startedAt: new Date(2026, 10, 2, 8, 30).getTime(),
+        endedAt: new Date(2026, 10, 2, 8, 30).getTime(),
         turns: 1,
         prompt: `${'c'.repeat(79)}😀 more`,
       },

@@ -97,7 +97,7 @@ type StoredTurn = {
   taskIds: string[];
   owner?: string | null;
   session?: string;
-  startedAt?: number | null;
+  startedAt?: number;
 };
 let turns: StoredTurn[];
 
@@ -165,6 +165,7 @@ beforeEach(() => {
         status: 'RUNNING',
         detail: null,
         taskIds: [],
+        startedAt: Date.now(),
       });
       return id;
     });
@@ -522,7 +523,12 @@ test('sends the memories, the earlier-sessions index, then only the current sess
       },
     ]),
   );
-  const completed = { status: 'COMPLETED', detail: null, taskIds: [] };
+  const completed = {
+    status: 'COMPLETED',
+    detail: null,
+    taskIds: [],
+    startedAt: earlier,
+  };
   turns = [
     {
       id: '1',
@@ -1129,7 +1135,7 @@ describe('sessions', () => {
     ).getTime();
   const session = (
     id: string,
-    startedAt: number | null,
+    startedAt: number,
     prompt: string,
     name: { title: string; summary: string } | null = null,
     turnCount = 1,
@@ -1175,7 +1181,7 @@ describe('sessions', () => {
       .map(row => row.props.accessibilityLabel);
 
   test('marks where each session starts in the chat, with its title once named', async () => {
-    const turn = (id: string, sessionId: string, startedAt: number | null) => ({
+    const turn = (id: string, sessionId: string, startedAt: number) => ({
       id,
       prompt: `Prompt ${id}`,
       reply: `Reply ${id}`,
@@ -1186,13 +1192,13 @@ describe('sessions', () => {
       startedAt,
     });
     turns = [
-      turn('1', '1', null),
+      turn('1', '1', at(30, 8, 0)),
       turn('2', '2', at(1, 9, 15)),
       turn('3', '2', at(1, 9, 20)),
       turn('4', '4', at(0, 14, 2)),
     ];
     saved = [
-      session('1', null, 'Prompt 1'),
+      session('1', at(30, 8, 0), 'Prompt 1'),
       session('2', at(1, 9, 15), 'Prompt 2', berlin, 2),
       session('4', at(0, 14, 2), 'Prompt 4'),
     ];
@@ -1203,9 +1209,8 @@ describe('sessions', () => {
       await screen.findByText('Yesterday 09:15 · Berlin move and dinner ideas'),
     ).toBeTruthy();
     expect(screen.getByText('Today 14:02')).toBeTruthy();
-    expect(screen.getByText('Earlier')).toBeTruthy();
     expect(
-      screen.getAllByRole('header', { name: /^(Earlier|Yesterday|Today)/ }),
+      screen.getAllByRole('header', { name: / \d{2}:\d{2}( · |$)/ }),
     ).toHaveLength(3);
     expect(NativeTasks.readSessions).toHaveBeenLastCalledWith('5', 20);
   });
@@ -1517,8 +1522,8 @@ describe('idle compaction', () => {
       JSON.stringify([
         {
           id: '1',
-          startedAt: null,
-          endedAt: null,
+          startedAt: 0,
+          endedAt: 0,
           turns: 1,
           prompt: 'Remember my dog Rex.',
           title: null,
@@ -1573,8 +1578,8 @@ describe('idle compaction', () => {
       JSON.stringify([
         {
           id: '1',
-          startedAt: null,
-          endedAt: null,
+          startedAt: 0,
+          endedAt: 0,
           turns: 1,
           prompt: 'Remember my dog Rex.',
           title: null,

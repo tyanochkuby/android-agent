@@ -6,52 +6,26 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 internal val taskJson = Json { encodeDefaults = true }
-
-// Tasks saved by earlier builds can hold actions this build removed, such as the Clock timer. They read as absent.
-private fun decode(snapshot: String) = try {
-  taskJson.decodeFromString<Task>(snapshot)
-} catch (_: SerializationException) {
-  null
-}
 
 internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.db", null, 1), TaskStore {
   override fun onCreate(db: SQLiteDatabase) {
     db.execSQL(
       "CREATE TABLE tasks (sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, snapshot TEXT NOT NULL)",
     )
+    createConversationSchema(db)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
     error("No task journal migration from $oldVersion to $newVersion.")
   }
 
-  override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-    // The earlier chat build used version 2 with the same task table.
-    check(oldVersion == 2 && newVersion == 1) {
-      "No task journal downgrade from $oldVersion to $newVersion."
-    }
-  }
-
-  // The schema version stays at 1 so earlier builds can still open the journal.
-  override fun onOpen(db: SQLiteDatabase) {
-    if (db.isReadOnly) return
-    db.beginTransaction()
-    try {
-      createConversationSchema(db)
-      db.setTransactionSuccessful()
-    } finally {
-      db.endTransaction()
-    }
-  }
-
   override suspend fun read(id: String?): Task? = withContext(Dispatchers.IO) {
     if (id == null) return@withContext newest(null, 1).firstOrNull()
     readableDatabase.rawQuery("SELECT snapshot FROM tasks WHERE id = ?", arrayOf(id)).use { cursor ->
-      if (cursor.moveToFirst()) decode(cursor.getString(0)) else null
+      if (cursor.moveToFirst()) taskJson.decodeFromString<Task>(cursor.getString(0)) else null
     }
   }
 
@@ -59,15 +33,15 @@ internal class TaskJournal(context: Context) : SQLiteOpenHelper(context, "tasks.
     newest(before, limit)
   }
 
-  /** Up to [limit] tasks older than [before], newest first. Rows that no longer decode don't count toward [limit]. */
+  /** Up to [limit] tasks older than [before], newest first. */
   private fun newest(before: String?, limit: Int): List<Task> {
     val older = if (before == null) "" else "WHERE sequence < (SELECT sequence FROM tasks WHERE id = ?) "
     return readableDatabase.rawQuery(
-      "SELECT snapshot FROM tasks ${older}ORDER BY sequence DESC",
-      listOfNotNull(before).toTypedArray(),
+      "SELECT snapshot FROM tasks ${older}ORDER BY sequence DESC LIMIT ?",
+      listOfNotNull(before, limit.toString()).toTypedArray(),
     ).use { cursor ->
       buildList {
-        while (size < limit && cursor.moveToNext()) decode(cursor.getString(0))?.let(::add)
+        while (cursor.moveToNext()) add(taskJson.decodeFromString<Task>(cursor.getString(0)))
       }
     }
   }

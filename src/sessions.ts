@@ -9,8 +9,7 @@ const pageTurns = 20;
 const pageBytes = 12_000;
 const searchResults = 10;
 
-const startTime = (startedAt?: number | null) =>
-  startedAt == null ? 'earlier' : localTime(new Date(startedAt));
+const startTime = (startedAt: number) => localTime(new Date(startedAt));
 
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -128,7 +127,7 @@ export async function readSession(id: string, after?: string) {
 export async function searchHistory(query: string) {
   const found = await conversation.search(query, searchResults);
   if (!found.length) return `No saved turn contains every word of "${query}".`;
-  const sessions = [...new Set(found.map(turn => turn.session ?? ''))];
+  const sessions = [...new Set(found.map(turn => turn.session))];
   const titles = new Map(
     await Promise.all(
       sessions.map(
@@ -137,8 +136,8 @@ export async function searchHistory(query: string) {
     ),
   );
   const lines = found.map(turn => {
-    const title = titles.get(turn.session ?? '');
-    return `- Session ${turn.session ?? 'unknown'}${
+    const title = titles.get(turn.session);
+    return `- Session ${turn.session}${
       title ? ` (${title})` : ''
     } · ${startTime(turn.startedAt)}\n  User: ${snippet(
       turn.prompt,

@@ -22,7 +22,6 @@ test('says when a session started relative to today', () => {
   expect(sessionTime(new Date(2025, 11, 5, 14, 2).getTime(), now)).toBe(
     'Fri 5 Dec 2025 14:02',
   );
-  expect(sessionTime(null, now)).toBe('Earlier');
   expect(
     dividerLabel(new Date(2026, 11, 6, 9, 15).getTime(), 'Berlin move', now),
   ).toBe('Yesterday 09:15 · Berlin move');
@@ -43,8 +42,8 @@ test('ranks title matches above first prompts and summaries, and matches titles 
     summary: string | null,
   ): SessionSummary => ({
     id,
-    startedAt: null,
-    endedAt: null,
+    startedAt: 0,
+    endedAt: 0,
     turns: 1,
     prompt,
     title,
