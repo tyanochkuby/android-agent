@@ -1986,14 +1986,18 @@ function Toggle({
           <Text style={[styles.hint, disabled && styles.disabled]}>{hint}</Text>
         )}
       </View>
-      <Switch
-        importantForAccessibility="no-hide-descendants"
+      {/* The native switch ignores pointerEvents, so a wrapper passes its taps to the row. */}
+      <View
         pointerEvents="none"
-        value={checked}
-        disabled={disabled}
-        trackColor={{ false: colors.control, true: colors.accent }}
-        thumbColor={checked ? colors.text : colors.body}
-      />
+        importantForAccessibility="no-hide-descendants"
+      >
+        <Switch
+          value={checked}
+          disabled={disabled}
+          trackColor={{ false: colors.control, true: colors.accent }}
+          thumbColor={checked ? colors.text : colors.body}
+        />
+      </View>
     </Pressable>
   );
 }
