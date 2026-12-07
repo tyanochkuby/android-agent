@@ -12,18 +12,18 @@ export type Turn = {
   detail: string | null;
   tasks: Task[];
   owner?: string | null;
-  // Milliseconds since the epoch; null for turns saved before sessions.
-  startedAt?: number | null;
+  // Milliseconds since the epoch.
+  startedAt: number;
   // The ID of the session the turn belongs to, which is its first turn's ID.
-  session?: string | null;
+  session: string;
 };
 
 // A session with completed turns: when its first and last turns started, its first prompt, and its
 // title and summary once idle naming saved them.
 export type SessionSummary = {
   id: string;
-  startedAt: number | null;
-  endedAt: number | null;
+  startedAt: number;
+  endedAt: number;
   turns: number;
   prompt: string;
   title: string | null;
@@ -77,9 +77,7 @@ export const conversation = {
     const turns = await readTurns(limit, before);
     return Promise.all(
       turns.map(async ({ taskIds, ...turn }) => {
-        const linked = await Promise.all(
-          taskIds.map(id => tasks.read(id).catch(() => null)),
-        );
+        const linked = await Promise.all(taskIds.map(id => tasks.read(id)));
         return { ...turn, tasks: linked.filter(task => task !== null) };
       }),
     );
